@@ -179,6 +179,19 @@ export class KtechService {
     return this.getAsync('/verification/nin/personalization', ticketId);
   }
 
+  // BVN retrieval by phone number. The request enters K-Tech's admin queue and
+  // returns a ticket_id, polled via /verification/bvn/retrieval/:ticketId.
+  async submitBvnRetrieval(
+    input: { first_name: string; last_name: string; phone_number: string },
+    idempotencyKey: string
+  ) {
+    return this.postAsync('/verification/bvn/retrieval', input, idempotencyKey);
+  }
+
+  async checkBvnRetrieval(ticketId: string) {
+    return this.getAsync('/verification/bvn/retrieval', ticketId);
+  }
+
   async submitIpeClearance(trackingId: string, idempotencyKey: string) {
     return this.postAsync('/verification/nin/ipe-clearance', { tracking_id: trackingId }, idempotencyKey);
   }

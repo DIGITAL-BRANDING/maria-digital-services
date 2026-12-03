@@ -53,6 +53,7 @@ const VERIFICATION_PROVIDER_GROUPS: Array<{
   { key: 'nin_personal_info', label: 'NIN Personal Information slips', services: ['NIN_SLIP_INFORMATION', 'NIN_PHONE_SLIP_INFORMATION'], providers: ['ktech'] },
   { key: 'nin_demographic', label: 'NIN by demography', services: ['NIN_DEMOGRAPHIC'], providers: ['techhub', 'hubbu'] },
   { key: 'bvn_slips', label: 'BVN slips', services: ['BVN_SLIP_PREMIUM', 'BVN_SLIP_STANDARD'], providers: ['techhub', 'ktech', 'hubbu'] },
+  { key: 'bvn_retrieval', label: 'BVN Retrieval (by phone number)', services: ['BVN_RETRIEVAL'], providers: ['techhub', 'ktech'] },
   { key: 'nin_async', label: 'NIN validation and async services', services: [
     'NIN_VALIDATION_GENERAL', 'NIN_VALIDATION_NO_RECORD', 'NIN_VALIDATION_SIM', 'NIN_VALIDATION_BANK',
     'NIN_VALIDATION_UPDATE_RECORDS', 'NIN_VALIDATION_MODIFICATION', 'NIN_VALIDATION_PHOTO_ERROR',

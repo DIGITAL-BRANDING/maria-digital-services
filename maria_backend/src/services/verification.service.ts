@@ -1246,27 +1246,31 @@ export function submitBvnRetrieval(params: {
   phoneNumber: string;
   idempotencyKey?: string;
 }) {
-  return submitAsyncService({
-    userId: params.userId,
-    service: 'BVN_RETRIEVAL',
-    description: 'BVN retrieval request',
-    operational: {},
-    pii: { first_name: params.firstName, last_name: params.lastName, phone_number: params.phoneNumber },
-    idempotencyKey: params.idempotencyKey,
-    provider: 'techhub',
-    call: () =>
-      techhubService.submitBvnRetrieval({
-        first_name: params.firstName,
-        last_name: params.lastName,
-        phone_number: params.phoneNumber
-      })
-  });
+  // Follows the admin's per-service provider setting (Techhub or K-Tech).
+  return asyncProviderForService('BVN_RETRIEVAL').then((provider) =>
+    submitAsyncService({
+      userId: params.userId,
+      service: 'BVN_RETRIEVAL',
+      provider,
+      description: 'BVN retrieval request',
+      operational: { provider },
+      pii: { first_name: params.firstName, last_name: params.lastName, phone_number: params.phoneNumber },
+      idempotencyKey: params.idempotencyKey,
+      call: (reference) => {
+        const input = { first_name: params.firstName, last_name: params.lastName, phone_number: params.phoneNumber };
+        return provider === 'ktech'
+          ? ktechBvnService.submitBvnRetrieval(input, reference)
+          : techhubService.submitBvnRetrieval(input);
+      }
+    })
+  );
 }
 export function checkBvnRetrievalStatus(params: { userId: string; ticketId: string }) {
   return checkAsyncServiceStatus({
     userId: params.userId,
     ticketId: params.ticketId,
-    call: (id) => techhubService.checkBvnRetrieval(id)
+    call: (id, provider) =>
+      provider === 'ktech' ? ktechBvnService.checkBvnRetrieval(id) : techhubService.checkBvnRetrieval(id)
   });
 }
 
