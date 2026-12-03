@@ -30,10 +30,22 @@ function field(req: Request, name: string) {
   return Array.isArray(value) ? value[0]?.trim() ?? '' : value?.trim() ?? '';
 }
 
-function uploadedFile(req: Request): UploadedFile | undefined {
-  const files = (req as Request & { files?: Record<string, UploadedFile | UploadedFile[]> }).files;
-  const value = files?.attachment;
-  return Array.isArray(value) ? value[0] : value;
+/**
+ * The attachment is optional. When the admin leaves the file input empty the
+ * browser still submits the field, and the multipart parser hands back a file
+ * entry with no name and zero bytes. That is "no attachment", not an invalid
+ * upload - treating it as a file made every email without an attachment fail
+ * with "Attachment must be a PDF, PNG, or JPG". A genuinely chosen file that
+ * happens to be empty still has a name, so it is still rejected by the checks below.
+ */
+export function uploadedFile(req: object): UploadedFile | undefined {
+  const files = (req as { files?: Record<string, UploadedFile | UploadedFile[]> }).files;
+  const raw = files?.attachment;
+  const value = Array.isArray(raw) ? raw[0] : raw;
+  if (!value) return undefined;
+  const name = (value.originalFilename || value.name || '').trim();
+  if (!name && !value.size) return undefined;
+  return value;
 }
 
 function userOptions(users: UserOption[], selected = '') {

@@ -1,0 +1,249 @@
+diff --git a/maria_backend/src/admin/__tests__/email-users.test.ts b/maria_backend/src/admin/__tests__/email-users.test.ts
+new file mode 100644
+index 0000000..8215fcf
+--- /dev/null
++++ b/maria_backend/src/admin/__tests__/email-users.test.ts
+@@ -0,0 +1,38 @@
++import { describe, expect, it, vi } from 'vitest';
++
++vi.mock('../../lib/prisma.js', () => ({ prisma: {} }));
++vi.mock('../../lib/email.js', () => ({ sendAdminComposedEmail: vi.fn(), sendAdminComposedEmailBatch: vi.fn() }));
++vi.mock('../audit.js', () => ({ logAdminAction: vi.fn() }));
++
++const { uploadedFile } = await import('../email-users.js');
++
++/**
++ * The email form's attachment is optional. With no file chosen the browser still
++ * submits the field, so the parser returns an empty file entry - that must read as
++ * "no attachment" instead of an invalid upload.
++ */
++describe('email attachment is optional', () => {
++  it('treats the empty file entry the browser sends when nothing was chosen as no attachment (Formidable 1.x shape)', () => {
++    expect(uploadedFile({ files: { attachment: { name: '', size: 0, type: 'application/octet-stream', path: '/tmp/upload_x' } } })).toBeUndefined();
++  });
++
++  it('treats the empty entry as no attachment in the newer Formidable shape too', () => {
++    expect(uploadedFile({ files: { attachment: { originalFilename: '', size: 0, mimetype: 'application/octet-stream', filepath: '/tmp/x' } } })).toBeUndefined();
++  });
++
++  it('handles an array entry and a missing field', () => {
++    expect(uploadedFile({ files: { attachment: [{ name: '', size: 0 }] } })).toBeUndefined();
++    expect(uploadedFile({ files: {} })).toBeUndefined();
++    expect(uploadedFile({})).toBeUndefined();
++  });
++
++  it('still returns a real file so it goes through the PDF/PNG/JPG validation', () => {
++    const file = { name: 'notice.pdf', size: 1200, type: 'application/pdf', path: '/tmp/notice' };
++    expect(uploadedFile({ files: { attachment: file } })).toBe(file);
++  });
++
++  it('still returns a named file even if it is empty, so a truly empty upload is rejected rather than silently dropped', () => {
++    const file = { name: 'empty.pdf', size: 0, type: 'application/pdf', path: '/tmp/empty' };
++    expect(uploadedFile({ files: { attachment: file } })).toBe(file);
++  });
++});
+diff --git a/maria_backend/src/admin/email-users.ts b/maria_backend/src/admin/email-users.ts
+index 7642684..669d2a9 100644
+--- a/maria_backend/src/admin/email-users.ts
++++ b/maria_backend/src/admin/email-users.ts
+@@ -30,10 +30,22 @@ function field(req: Request, name: string) {
+   return Array.isArray(value) ? value[0]?.trim() ?? '' : value?.trim() ?? '';
+ }
+ 
+-function uploadedFile(req: Request): UploadedFile | undefined {
+-  const files = (req as Request & { files?: Record<string, UploadedFile | UploadedFile[]> }).files;
+-  const value = files?.attachment;
+-  return Array.isArray(value) ? value[0] : value;
++/**
++ * The attachment is optional. When the admin leaves the file input empty the
++ * browser still submits the field, and the multipart parser hands back a file
++ * entry with no name and zero bytes. That is "no attachment", not an invalid
++ * upload - treating it as a file made every email without an attachment fail
++ * with "Attachment must be a PDF, PNG, or JPG". A genuinely chosen file that
++ * happens to be empty still has a name, so it is still rejected by the checks below.
++ */
++export function uploadedFile(req: object): UploadedFile | undefined {
++  const files = (req as { files?: Record<string, UploadedFile | UploadedFile[]> }).files;
++  const raw = files?.attachment;
++  const value = Array.isArray(raw) ? raw[0] : raw;
++  if (!value) return undefined;
++  const name = (value.originalFilename || value.name || '').trim();
++  if (!name && !value.size) return undefined;
++  return value;
+ }
+ 
+ function userOptions(users: UserOption[], selected = '') {
+diff --git a/maria_backend/src/admin/resources/notification-broadcast.resource.ts b/maria_backend/src/admin/resources/notification-broadcast.resource.ts
+index 28a838b..56daa3a 100644
+--- a/maria_backend/src/admin/resources/notification-broadcast.resource.ts
++++ b/maria_backend/src/admin/resources/notification-broadcast.resource.ts
+@@ -1,7 +1,7 @@
+ import { getModelByName } from '@adminjs/prisma';
+ import type { ResourceWithOptions } from 'adminjs';
+ import { prisma } from '../../lib/prisma.js';
+-import { fanOutBroadcast, PROMO_ILLUSTRATIONS } from '../../services/notification.service.js';
++import { fanOutBroadcast, PROMO_ILLUSTRATIONS, stopBroadcastPopup } from '../../services/notification.service.js';
+ import { logAdminAction } from '../audit.js';
+ import type { AdminSessionUser } from '../auth.js';
+ 
+@@ -57,7 +57,7 @@ export const notificationBroadcastResource: ResourceWithOptions = {
+       },
+       showAsPopup: {
+         description:
+-          'ON: shows as a full-screen promotional dialog the next time each recipient opens the app (in addition to the notification list). OFF: appears in the notification list only.'
++          'ON: shows as a popup every time each recipient opens or refreshes their dashboard or logs in, until you press "Stop popup" on this broadcast (it also appears in the notification list). OFF: appears in the notification list only.'
+       },
+       recipientCount: { isDisabled: true },
+       createdByAdmin: { isVisible: { list: true, filter: true, show: true, edit: false } }
+@@ -67,6 +67,31 @@ export const notificationBroadcastResource: ResourceWithOptions = {
+       show: { isAccessible: canSendNotifications },
+       edit: { isAccessible: false },
+       delete: { isAccessible: false },
++      stopPopup: {
++        actionType: 'record',
++        icon: 'BellOff',
++        component: false,
++        guard: 'Users will stop seeing this popup. It stays in their notification list. Continue?',
++        isAccessible: ({ currentAdmin, record }) =>
++          canSendNotifications({ currentAdmin }) && record?.params?.showAsPopup === true,
++        handler: async (_request, _response, context) => {
++          const { record, currentAdmin } = context;
++          const admin = currentAdmin as unknown as AdminSessionUser | undefined;
++          if (!record || !admin) throw new Error('Missing record or admin context');
++          const { affected } = await stopBroadcastPopup(record.params.id as string);
++          await logAdminAction({
++            adminId: admin.id,
++            action: 'STOP_NOTIFICATION_POPUP',
++            targetType: 'NotificationBroadcast',
++            targetId: record.params.id as string,
++            metadata: { title: record.params.title, notifications: affected }
++          });
++          return {
++            record: { ...record.toJSON(currentAdmin), params: { ...record.params, showAsPopup: false } },
++            notice: { message: 'Popup stopped. Users will no longer see it on their dashboard.', type: 'success' }
++          };
++        }
++      },
+       new: {
+         isAccessible: canSendNotifications,
+         before: async (request, context) => {
+diff --git a/maria_backend/src/routes/notification.routes.ts b/maria_backend/src/routes/notification.routes.ts
+index d5c4de9..26bb18c 100644
+--- a/maria_backend/src/routes/notification.routes.ts
++++ b/maria_backend/src/routes/notification.routes.ts
+@@ -15,9 +15,14 @@ notificationRoutes.use(requireAuth);
+  */
+ notificationRoutes.get('/', async (req, res) => {
+   const limit = Math.min(Number(req.query.limit) || 50, 100);
++  // `?popup=true` returns only the admin popup notifications, whatever their read
++  // state. The web app asks for these separately because a popup must be shown on
++  // every dashboard load (and every new login), so it can't depend on the
++  // notification being unread, nor on it being among the 20 newest notifications.
++  const popupOnly = req.query.popup === 'true' || req.query.popup === '1';
+ 
+   const notifications = await prisma.notification.findMany({
+-    where: { userId: req.user!.id },
++    where: { userId: req.user!.id, ...(popupOnly ? { showAsPopup: true } : {}) },
+     orderBy: { createdAt: 'desc' },
+     take: limit
+   });
+diff --git a/maria_backend/src/services/__tests__/notification-popup.test.ts b/maria_backend/src/services/__tests__/notification-popup.test.ts
+new file mode 100644
+index 0000000..f56d99e
+--- /dev/null
++++ b/maria_backend/src/services/__tests__/notification-popup.test.ts
+@@ -0,0 +1,22 @@
++import { describe, expect, it, vi } from 'vitest';
++
++const broadcastUpdate = vi.fn().mockResolvedValue({ id: 'b1', showAsPopup: false });
++const notificationUpdateMany = vi.fn().mockResolvedValue({ count: 3 });
++vi.mock('../../lib/prisma.js', () => ({
++  prisma: {
++    notificationBroadcast: { update: broadcastUpdate },
++    notification: { updateMany: notificationUpdateMany }
++  }
++}));
++
++const { stopBroadcastPopup } = await import('../notification.service.js');
++
++describe('stopBroadcastPopup', () => {
++  it('turns the popup off on the broadcast and on every per-user copy, without touching read state or deleting anything', async () => {
++    const result = await stopBroadcastPopup('b1');
++
++    expect(broadcastUpdate).toHaveBeenCalledWith({ where: { id: 'b1' }, data: { showAsPopup: false } });
++    expect(notificationUpdateMany).toHaveBeenCalledWith({ where: { broadcastId: 'b1' }, data: { showAsPopup: false } });
++    expect(result.affected).toBe(3);
++  });
++});
+diff --git a/maria_backend/src/services/notification.service.ts b/maria_backend/src/services/notification.service.ts
+index 6fbae97..b4d0aa2 100644
+--- a/maria_backend/src/services/notification.service.ts
++++ b/maria_backend/src/services/notification.service.ts
+@@ -204,6 +204,19 @@ export async function sendAdminBroadcast(params: {
+   return fanOutBroadcast(broadcast.id);
+ }
+ 
++/**
++ * Popup notifications keep reappearing on every dashboard load and login until
++ * the admin stops them. This turns the popup off for one broadcast (and for every
++ * per-user copy of it); the notification itself stays in each user's list.
++ */
++export async function stopBroadcastPopup(broadcastId: string) {
++  const [broadcast, notifications] = await Promise.all([
++    prisma.notificationBroadcast.update({ where: { id: broadcastId }, data: { showAsPopup: false } }),
++    prisma.notification.updateMany({ where: { broadcastId }, data: { showAsPopup: false } })
++  ]);
++  return { broadcast, affected: notifications.count };
++}
++
+ export async function registerDeviceToken(userId: string, token: string, platform?: string) {
+   // Upsert on the token (not userId+token): if this exact device previously belonged
+   // to a different account (e.g. shared device, or user logged out and a different
+diff --git a/web/src/components/NotificationPopup.tsx b/web/src/components/NotificationPopup.tsx
+index ad705c6..4ea13f4 100644
+--- a/web/src/components/NotificationPopup.tsx
++++ b/web/src/components/NotificationPopup.tsx
+@@ -8,6 +8,7 @@ type NotificationItem = {
+   body: string;
+   type?: string;
+   is_read?: boolean;
++  show_as_popup?: boolean;
+   created_at?: string;
+ };
+ 
+@@ -17,16 +18,30 @@ export default function NotificationPopup() {
+ 
+   useEffect(() => {
+     let active = true;
+-    const load = async () => {
++    const fetchList = async (query: string) => {
+       try {
+-        const response = await api.get<{ data?: NotificationItem[] }>('/notifications?limit=20');
+-        if (!active) return;
+-        const unread = (response.data ?? []).find((item) => !item.is_read && !dismissed.includes(item.id));
+-        if (unread) setNotice(unread);
++        const response = await api.get<{ data?: NotificationItem[] }>(`/notifications?${query}`);
++        return response.data ?? [];
+       } catch {
+         // Notifications are optional; never block access to the services.
++        return [];
+       }
+     };
++    const load = async () => {
++      const [popups, recent] = await Promise.all([fetchList('popup=true&limit=10'), fetchList('limit=20')]);
++      if (!active) return;
++      // Admin popups (show_as_popup) are shown on EVERY dashboard load and login
++      // until the admin stops them, so they ignore the read flag: closing one only
++      // hides it for this page load (`dismissed` lives in memory, not storage).
++      // Other unread notifications keep their original show-once behaviour.
++      const candidates = [
++        ...popups,
++        ...recent.filter((item) => !item.is_read && !item.show_as_popup)
++      ];
++      const next = candidates.find((item) => !dismissed.includes(item.id));
++      // Never swap the notice the user is currently reading for another one.
++      if (next) setNotice((current) => current ?? next);
++    };
+     void load();
+     const timer = window.setInterval(load, 30000);
+     return () => { active = false; window.clearInterval(timer); };

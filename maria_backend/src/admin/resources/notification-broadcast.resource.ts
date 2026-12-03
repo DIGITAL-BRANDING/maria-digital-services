@@ -1,7 +1,7 @@
 import { getModelByName } from '@adminjs/prisma';
 import type { ResourceWithOptions } from 'adminjs';
 import { prisma } from '../../lib/prisma.js';
-import { fanOutBroadcast, PROMO_ILLUSTRATIONS } from '../../services/notification.service.js';
+import { fanOutBroadcast, PROMO_ILLUSTRATIONS, stopBroadcastPopup } from '../../services/notification.service.js';
 import { logAdminAction } from '../audit.js';
 import type { AdminSessionUser } from '../auth.js';
 
@@ -57,7 +57,7 @@ export const notificationBroadcastResource: ResourceWithOptions = {
       },
       showAsPopup: {
         description:
-          'ON: shows as a full-screen promotional dialog the next time each recipient opens the app (in addition to the notification list). OFF: appears in the notification list only.'
+          'ON: shows as a popup every time each recipient opens or refreshes their dashboard or logs in, until you press "Stop popup" on this broadcast (it also appears in the notification list). OFF: appears in the notification list only.'
       },
       recipientCount: { isDisabled: true },
       createdByAdmin: { isVisible: { list: true, filter: true, show: true, edit: false } }
@@ -67,6 +67,31 @@ export const notificationBroadcastResource: ResourceWithOptions = {
       show: { isAccessible: canSendNotifications },
       edit: { isAccessible: false },
       delete: { isAccessible: false },
+      stopPopup: {
+        actionType: 'record',
+        icon: 'BellOff',
+        component: false,
+        guard: 'Users will stop seeing this popup. It stays in their notification list. Continue?',
+        isAccessible: ({ currentAdmin, record }) =>
+          canSendNotifications({ currentAdmin }) && record?.params?.showAsPopup === true,
+        handler: async (_request, _response, context) => {
+          const { record, currentAdmin } = context;
+          const admin = currentAdmin as unknown as AdminSessionUser | undefined;
+          if (!record || !admin) throw new Error('Missing record or admin context');
+          const { affected } = await stopBroadcastPopup(record.params.id as string);
+          await logAdminAction({
+            adminId: admin.id,
+            action: 'STOP_NOTIFICATION_POPUP',
+            targetType: 'NotificationBroadcast',
+            targetId: record.params.id as string,
+            metadata: { title: record.params.title, notifications: affected }
+          });
+          return {
+            record: { ...record.toJSON(currentAdmin), params: { ...record.params, showAsPopup: false } },
+            notice: { message: 'Popup stopped. Users will no longer see it on their dashboard.', type: 'success' }
+          };
+        }
+      },
       new: {
         isAccessible: canSendNotifications,
         before: async (request, context) => {

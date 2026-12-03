@@ -8,6 +8,7 @@ type NotificationItem = {
   body: string;
   type?: string;
   is_read?: boolean;
+  show_as_popup?: boolean;
   created_at?: string;
 };
 
@@ -17,15 +18,29 @@ export default function NotificationPopup() {
 
   useEffect(() => {
     let active = true;
-    const load = async () => {
+    const fetchList = async (query: string) => {
       try {
-        const response = await api.get<{ data?: NotificationItem[] }>('/notifications?limit=20');
-        if (!active) return;
-        const unread = (response.data ?? []).find((item) => !item.is_read && !dismissed.includes(item.id));
-        if (unread) setNotice(unread);
+        const response = await api.get<{ data?: NotificationItem[] }>(`/notifications?${query}`);
+        return response.data ?? [];
       } catch {
         // Notifications are optional; never block access to the services.
+        return [];
       }
+    };
+    const load = async () => {
+      const [popups, recent] = await Promise.all([fetchList('popup=true&limit=10'), fetchList('limit=20')]);
+      if (!active) return;
+      // Admin popups (show_as_popup) are shown on EVERY dashboard load and login
+      // until the admin stops them, so they ignore the read flag: closing one only
+      // hides it for this page load (`dismissed` lives in memory, not storage).
+      // Other unread notifications keep their original show-once behaviour.
+      const candidates = [
+        ...popups,
+        ...recent.filter((item) => !item.is_read && !item.show_as_popup)
+      ];
+      const next = candidates.find((item) => !dismissed.includes(item.id));
+      // Never swap the notice the user is currently reading for another one.
+      if (next) setNotice((current) => current ?? next);
     };
     void load();
     const timer = window.setInterval(load, 30000);

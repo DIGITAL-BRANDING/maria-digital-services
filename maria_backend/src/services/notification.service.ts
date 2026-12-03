@@ -204,6 +204,19 @@ export async function sendAdminBroadcast(params: {
   return fanOutBroadcast(broadcast.id);
 }
 
+/**
+ * Popup notifications keep reappearing on every dashboard load and login until
+ * the admin stops them. This turns the popup off for one broadcast (and for every
+ * per-user copy of it); the notification itself stays in each user's list.
+ */
+export async function stopBroadcastPopup(broadcastId: string) {
+  const [broadcast, notifications] = await Promise.all([
+    prisma.notificationBroadcast.update({ where: { id: broadcastId }, data: { showAsPopup: false } }),
+    prisma.notification.updateMany({ where: { broadcastId }, data: { showAsPopup: false } })
+  ]);
+  return { broadcast, affected: notifications.count };
+}
+
 export async function registerDeviceToken(userId: string, token: string, platform?: string) {
   // Upsert on the token (not userId+token): if this exact device previously belonged
   // to a different account (e.g. shared device, or user logged out and a different

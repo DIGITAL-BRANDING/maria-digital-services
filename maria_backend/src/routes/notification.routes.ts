@@ -15,9 +15,14 @@ notificationRoutes.use(requireAuth);
  */
 notificationRoutes.get('/', async (req, res) => {
   const limit = Math.min(Number(req.query.limit) || 50, 100);
+  // `?popup=true` returns only the admin popup notifications, whatever their read
+  // state. The web app asks for these separately because a popup must be shown on
+  // every dashboard load (and every new login), so it can't depend on the
+  // notification being unread, nor on it being among the 20 newest notifications.
+  const popupOnly = req.query.popup === 'true' || req.query.popup === '1';
 
   const notifications = await prisma.notification.findMany({
-    where: { userId: req.user!.id },
+    where: { userId: req.user!.id, ...(popupOnly ? { showAsPopup: true } : {}) },
     orderBy: { createdAt: 'desc' },
     take: limit
   });
