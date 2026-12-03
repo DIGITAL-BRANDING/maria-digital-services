@@ -1,0 +1,85 @@
+diff --git a/web/src/components/NotificationPopup.tsx b/web/src/components/NotificationPopup.tsx
+index 4ea13f4..84bd913 100644
+--- a/web/src/components/NotificationPopup.tsx
++++ b/web/src/components/NotificationPopup.tsx
+@@ -1,4 +1,5 @@
+ import { useEffect, useState } from 'react';
++import { useLocation } from 'react-router-dom';
+ import { Bell, X } from 'lucide-react';
+ import { api } from '../lib/api';
+ 
+@@ -12,46 +13,48 @@ type NotificationItem = {
+   created_at?: string;
+ };
+ 
++const DASHBOARD_PATH = '/dashboard';
++
++/**
++ * The admin "Show as popup" announcement. Rules:
++ *  - Only notifications the admin flagged as a popup are ever shown here. Every other
++ *    notification lives in the bell / notifications list and never opens a modal.
++ *  - Only the NEWEST popup is shown. Sending a new popup replaces the previous one;
++ *    the older one stays in the user's notification list but stops popping up.
++ *  - It appears only on the dashboard: after login, after a refresh while on the
++ *    dashboard, and whenever the user clicks back to the dashboard. It does not
++ *    interrupt the user on any other page.
++ *  - Closing it hides it until the user next arrives at the dashboard, so it is
++ *    not stored as "dismissed" anywhere and returns on the next refresh/login.
++ */
+ export default function NotificationPopup() {
++  const { pathname } = useLocation();
++  const onDashboard = pathname.replace(/\/+$/, '') === DASHBOARD_PATH;
+   const [notice, setNotice] = useState<NotificationItem | null>(null);
+-  const [dismissed, setDismissed] = useState<string[]>([]);
+ 
+   useEffect(() => {
++    // Each arrival at the dashboard starts fresh; leaving it hides any open popup.
++    setNotice(null);
++    if (!onDashboard) return;
+     let active = true;
+-    const fetchList = async (query: string) => {
++    (async () => {
+       try {
+-        const response = await api.get<{ data?: NotificationItem[] }>(`/notifications?${query}`);
+-        return response.data ?? [];
++        // Newest first (the API sorts by creation time), so [0] is the latest popup.
++        const response = await api.get<{ data?: NotificationItem[] }>('/notifications?popup=true&limit=1');
++        if (!active) return;
++        const latest = (response.data ?? []).find((item) => item.show_as_popup !== false);
++        if (latest) setNotice(latest);
+       } catch {
+         // Notifications are optional; never block access to the services.
+-        return [];
+       }
+-    };
+-    const load = async () => {
+-      const [popups, recent] = await Promise.all([fetchList('popup=true&limit=10'), fetchList('limit=20')]);
+-      if (!active) return;
+-      // Admin popups (show_as_popup) are shown on EVERY dashboard load and login
+-      // until the admin stops them, so they ignore the read flag: closing one only
+-      // hides it for this page load (`dismissed` lives in memory, not storage).
+-      // Other unread notifications keep their original show-once behaviour.
+-      const candidates = [
+-        ...popups,
+-        ...recent.filter((item) => !item.is_read && !item.show_as_popup)
+-      ];
+-      const next = candidates.find((item) => !dismissed.includes(item.id));
+-      // Never swap the notice the user is currently reading for another one.
+-      if (next) setNotice((current) => current ?? next);
+-    };
+-    void load();
+-    const timer = window.setInterval(load, 30000);
+-    return () => { active = false; window.clearInterval(timer); };
+-  }, [dismissed]);
++    })();
++    return () => { active = false; };
++  }, [onDashboard]);
+ 
+   const close = async () => {
+     if (!notice) return;
+     const id = notice.id;
+     setNotice(null);
+-    setDismissed((items) => [...items, id]);
+     try { await api.post('/notifications/read', { ids: [id] }); } catch { /* best effort */ }
+   };
+ 
