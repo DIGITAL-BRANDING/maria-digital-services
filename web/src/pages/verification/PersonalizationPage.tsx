@@ -1,7 +1,7 @@
-import { useState, type FormEvent } from 'react';
+import { useMemo, useState, type FormEvent } from 'react';
 import { Loader2, RefreshCw } from 'lucide-react';
 import AppShell from '../../components/AppShell';
-import { api, ApiError } from '../../lib/api';
+import { api, ApiError, INTERRUPTED_MESSAGE, SLIP_REQUEST_TIMEOUT_MS, wasInterrupted } from '../../lib/api';
 import { PinConfirmDialog } from '../../components/PinConfirmDialog';
 import {
   PageHeader,
@@ -12,6 +12,12 @@ import {
   FORM_SECTION_CLASSES,
   FORM_INPUT_CLASSES,
   FORM_LABEL_CLASSES,
+  BulkModeToggle,
+  BulkSubmitResults,
+  BULK_MAX_ITEMS,
+  parseBulkLines,
+  useIdempotencyKey,
+  type BulkSubmitSummary,
 } from '../../components/verification/shared';
 
 const SERVICE_KEY = 'NIN_PERSONALIZATION';
@@ -28,13 +34,58 @@ export default function PersonalizationPage() {
   const [message, setMessage] = useState('');
   const [checkingId, setCheckingId] = useState<string | null>(null);
   const [search, setSearch] = useState('');
+  const [mode, setMode] = useState<'single' | 'bulk'>('single');
+  const [bulkText, setBulkText] = useState('');
+  const [bulkSummary, setBulkSummary] = useState<BulkSubmitSummary | null>(null);
+  const idempotency = useIdempotencyKey();
+  const bulkParse = useMemo(() => parseBulkLines(bulkText, (line) => line.length > 0 && line.length <= 50), [bulkText]);
+  const bulkReady = bulkParse.valid.length > 0 && bulkParse.invalid.length === 0 && bulkParse.valid.length <= BULK_MAX_ITEMS;
+  const bulkTotal = prices[SERVICE_KEY] === undefined ? undefined : prices[SERVICE_KEY] * bulkParse.valid.length;
 
   function prepare(event: FormEvent) {
     event.preventDefault();
+    if (mode === 'bulk' && !bulkReady) return;
     setShowPin(true);
   }
 
-  async function submit(pin: string) {
+  function switchMode(next: 'single' | 'bulk') {
+    setMode(next);
+    setMessage('');
+  }
+
+  async function submitBulk(pin: string) {
+    setShowPin(false);
+    setBusy(true);
+    setMessage('');
+    try {
+      const result = await api.post<{ status: boolean; message: string; data: BulkSubmitSummary }>(
+        '/verification/personalization/bulk',
+        { tracking_ids: bulkParse.valid, pin },
+        true,
+        SLIP_REQUEST_TIMEOUT_MS,
+        idempotency.current(bulkParse.valid.join(','))
+      );
+      if (!result.status) throw new Error(result.message);
+      idempotency.reset();
+      setBulkSummary(result.data);
+      void refresh();
+    } catch (error) {
+      if (wasInterrupted(error)) {
+        setMessage(INTERRUPTED_MESSAGE);
+      } else {
+        idempotency.reset();
+        setMessage(error instanceof Error ? error.message : 'Request failed.');
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function submit(pin: string) {
+    return mode === 'bulk' ? submitBulk(pin) : submitSingle(pin);
+  }
+
+  async function submitSingle(pin: string) {
     setShowPin(false);
     setBusy(true);
     setMessage('');
@@ -81,7 +132,18 @@ export default function PersonalizationPage() {
         <PageHeader title="NIN Personalization" subtitle="Get your already-enrolled NIN personalized at NIMC, tracked from submission to completion." />
 
         <section className={FORM_SECTION_CLASSES}>
+          {bulkSummary ? (
+            <BulkSubmitResults
+              summary={bulkSummary}
+              onDone={() => {
+                setBulkSummary(null);
+                setBulkText('');
+                setMessage('');
+              }}
+            />
+          ) : (
           <form onSubmit={prepare}>
+            <BulkModeToggle mode={mode} onChange={switchMode} />
             <label className={FORM_LABEL_CLASSES}>
               Choose Service
               <select
@@ -95,7 +157,7 @@ export default function PersonalizationPage() {
               </select>
             </label>
 
-            {chosen && (
+            {chosen && mode === 'single' && (
               <label className={`mt-4 block ${FORM_LABEL_CLASSES}`}>
                 Tracking ID
                 <input
@@ -109,16 +171,43 @@ export default function PersonalizationPage() {
               </label>
             )}
 
+            {chosen && mode === 'bulk' && (
+              <div className="mt-4">
+                <label className={FORM_LABEL_CLASSES}>
+                  Tracking IDs (one per line)
+                  <textarea
+                    required
+                    rows={7}
+                    placeholder={'Enter one Tracking ID per line\nTRACK001\nTRACK002\nTRACK003'}
+                    className={`mt-1 min-h-[150px] resize-y font-mono ${FORM_INPUT_CLASSES}`}
+                    value={bulkText}
+                    onChange={(e) => setBulkText(e.target.value)}
+                  />
+                </label>
+                <div className="mt-2 flex flex-wrap justify-between gap-2 font-body text-xs text-[#0b2f73]/70">
+                  <span>
+                    IDs entered: <b className={bulkParse.valid.length > BULK_MAX_ITEMS ? 'text-ember-600' : 'text-[#0b2f73]'}>{bulkParse.valid.length}</b> / {BULK_MAX_ITEMS} max
+                    {bulkParse.duplicates > 0 && <span> · {bulkParse.duplicates} duplicate{bulkParse.duplicates > 1 ? 's' : ''} ignored</span>}
+                  </span>
+                  <span>Each ID is charged separately</span>
+                </div>
+                {bulkParse.invalid.length > 0 && <p className="mt-2 rounded-lg bg-ember-500/10 p-3 font-body text-xs text-ember-600">Each Tracking ID must be between 1 and 50 characters. Fix: {bulkParse.invalid.slice(0, 5).join(', ')}{bulkParse.invalid.length > 5 && ` and ${bulkParse.invalid.length - 5} more`}</p>}
+                {bulkParse.valid.length > BULK_MAX_ITEMS && <p className="mt-2 rounded-lg bg-ember-500/10 p-3 font-body text-xs text-ember-600">Submit up to {BULK_MAX_ITEMS} Tracking IDs per batch.</p>}
+              </div>
+            )}
+
             <label className="mt-5 flex items-start gap-2 font-body text-xs text-[#0b2f73]/80">
               <input type="checkbox" required checked={consent} onChange={(e) => setConsent(e.target.checked)} className="mt-0.5 h-4 w-4 shrink-0 rounded border-blue-300 text-[#0b2f73] focus:ring-[#0b2f73]" />
               I confirm that I have the legal right to request this NIN personalization service.
             </label>
 
-            <button disabled={busy || !consent || !chosen} className="mt-5 flex w-full items-center justify-center gap-2 rounded-xl bg-[#0b2f73] px-6 py-3 font-display font-semibold text-white disabled:opacity-60">
+            <button disabled={busy || !consent || !chosen || (mode === 'bulk' && !bulkReady)} className="mt-5 flex w-full items-center justify-center gap-2 rounded-xl bg-[#0b2f73] px-6 py-3 font-display font-semibold text-white disabled:opacity-60">
               {busy ? <Loader2 size={16} className="animate-spin" /> : 'Submit Request'}
             </button>
+            {mode === 'bulk' && chosen && <p className="mt-3 rounded-full bg-blue-50 px-4 py-2 text-center font-body text-sm font-bold text-[#0b2f73]">Total: {money(bulkTotal)} ({bulkParse.valid.length} × {money(prices[SERVICE_KEY])})</p>}
             {message && <p className="mt-3 rounded-lg bg-blue-50 p-3 font-body text-sm text-[#0b2f73]">{message}</p>}
           </form>
+          )}
 
           <div className="mt-8 border-t border-blue-100 pt-5">
             <div className="flex flex-col gap-2 sm:flex-row">

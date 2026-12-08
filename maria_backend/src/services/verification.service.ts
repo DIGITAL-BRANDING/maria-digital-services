@@ -1432,6 +1432,14 @@ export function submitIpeClearanceBulk(params: { userId: string; trackingIds: st
   });
 }
 
+export function submitPersonalizationBulk(params: { userId: string; trackingIds: string[]; idempotencyKey?: string }) {
+  return runBulkSubmit({
+    inputs: params.trackingIds,
+    idempotencyKey: params.idempotencyKey,
+    submitOne: (trackingId, idempotencyKey) => submitPersonalization({ userId: params.userId, trackingId, idempotencyKey })
+  });
+}
+
 export type ServiceTicketEntry = {
   transaction_id: string;
   reference: string;

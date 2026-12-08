@@ -27,7 +27,8 @@ import {
   submitIpeClearanceBulk,
   submitNinValidation,
   submitNinValidationBulk,
-  submitPersonalization
+  submitPersonalization,
+  submitPersonalizationBulk
 } from '../services/verification.service.js';
 
 export const verificationRoutes = Router();
@@ -396,6 +397,22 @@ verificationRoutes.post('/personalization', async (req, res) => {
     idempotencyKey: idempotencyKeyFrom(req)
   });
   res.json({ status: true, data: { reference: result.reference, ticket_id: result.ticketId, balance_after: result.balanceAfter } });
+});
+
+verificationRoutes.post('/personalization/bulk', async (req, res) => {
+  const body = z
+    .object({
+      tracking_ids: z.array(z.string().trim().min(1).max(50)).min(1).max(BULK_SUBMIT_MAX),
+      ...pinField
+    })
+    .parse(req.body);
+  await requirePinConfirmation(req.user!.id, body.pin);
+  const summary = await submitPersonalizationBulk({
+    userId: req.user!.id,
+    trackingIds: body.tracking_ids,
+    idempotencyKey: idempotencyKeyFrom(req)
+  });
+  res.json({ status: true, message: summary.message, data: summary });
 });
 
 verificationRoutes.get('/personalization/:ticketId', async (req, res) => {
