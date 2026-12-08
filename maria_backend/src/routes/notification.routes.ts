@@ -44,7 +44,7 @@ notificationRoutes.get('/', async (req, res) => {
 });
 
 notificationRoutes.post('/read', async (req, res) => {
-  const body = z.object({ ids: z.array(z.string()).optional() }).parse(req.body ?? {});
+  const body = z.object({ ids: z.array(z.string()).optional(), dismiss_popup: z.boolean().optional() }).parse(req.body ?? {});
 
   await prisma.notification.updateMany({
     where: {
@@ -53,6 +53,23 @@ notificationRoutes.post('/read', async (req, res) => {
     },
     data: { isRead: true, readAt: new Date() }
   });
+
+  if (body.dismiss_popup && body.ids?.length) {
+    const rows = await prisma.notification.findMany({
+      where: { userId: req.user!.id, id: { in: body.ids } },
+      select: { id: true, data: true }
+    });
+    const deliveryIds = rows.filter((row) => {
+      const data = row.data;
+      return typeof data === 'object' && data !== null && !Array.isArray(data) && 'delivery_id' in data;
+    }).map((row) => row.id);
+    if (deliveryIds.length) {
+      await prisma.notification.updateMany({
+        where: { userId: req.user!.id, id: { in: deliveryIds } },
+        data: { showAsPopup: false }
+      });
+    }
+  }
 
   res.json({ status: true, message: 'Notifications marked as read' });
 });

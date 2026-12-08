@@ -140,7 +140,9 @@ function escapeHtml(value: string) {
   return value.replace(/[&<>"']/g, (character) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[character]!);
 }
 
-async function sendPlatformEmail(params: { to: string; subject: string; text: string; html: string }) {
+type PlatformAttachment = { filename: string; content: string; contentType?: string };
+
+async function sendPlatformEmail(params: { to: string; subject: string; text: string; html: string; attachments?: PlatformAttachment[] }) {
   const resend = getClient();
   if (!resend) {
     console.error('[email] RESEND_API_KEY is not set - cannot send platform email');
@@ -170,6 +172,32 @@ async function sendPlatformEmail(params: { to: string; subject: string; text: st
     }
   }
   return { sent: false };
+}
+
+export function sendUserDeliveryEmail(params: {
+  to: string;
+  name: string;
+  title: string;
+  message: string;
+  reference?: string;
+  outcome: 'success' | 'failure';
+  attachment: PlatformAttachment;
+}) {
+  const safe = {
+    name: escapeHtml(params.name),
+    title: escapeHtml(params.title),
+    message: escapeHtml(params.message),
+    reference: params.reference ? escapeHtml(params.reference) : '',
+    outcome: params.outcome === 'success' ? 'Successful' : 'Unsuccessful'
+  };
+  const statusLine = safe.outcome + ' result';
+  return sendPlatformEmail({
+    to: params.to,
+    subject: params.title + ' — ' + statusLine,
+    text: 'Hello ' + params.name + ',\n\n' + statusLine + ': ' + params.title + '.\n\n' + params.message + (params.reference ? '\n\nReference: ' + params.reference : '') + '\n\nYour confirmation slip or result document is attached. You can also sign in and open My Deliveries.',
+    html: `<div style="font:16px Arial,sans-serif;max-width:600px;margin:auto;color:#172554"><h2>${safe.outcome} result</h2><p>Hello ${safe.name}, your result for <b>${safe.title}</b> is ready.</p>${safe.reference ? `<p>Reference: <b>${safe.reference}</b></p>` : ''}<div style="white-space:pre-wrap;border:1px solid #dbe4f0;background:#f8fafc;border-radius:12px;padding:16px">${safe.message}</div><p>Your confirmation slip or result document is attached. You can also sign in and open <b>My Deliveries</b>.</p></div>`,
+    attachments: [{ filename: params.attachment.filename, content: params.attachment.content, contentType: params.attachment.contentType }]
+  });
 }
 
 export function sendWelcomeEmail(params: { to: string; name: string }) {

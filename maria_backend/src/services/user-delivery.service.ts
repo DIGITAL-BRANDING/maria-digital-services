@@ -10,7 +10,7 @@ function config() {
   return { url: env.SUPABASE_URL.replace(/\/$/, ''), key: env.SUPABASE_SERVICE_ROLE_KEY, bucket: env.SUPABASE_STORAGE_BUCKET };
 }
 
-export async function createUserDelivery(input: { userId: string; adminId: string; title: string; description?: string; fileName: string; mimeType: string; base64: string; reference?: string }) {
+export async function createUserDelivery(input: { userId: string; adminId: string; title: string; description?: string; fileName: string; mimeType: string; base64: string; reference?: string; outcome?: 'success' | 'failure' }) {
   if (!allowed.has(input.mimeType)) throw new Error('Unsupported delivery file type');
   const bytes = Buffer.from(input.base64.replace(/^data:[^;]+;base64,/, ''), 'base64');
   if (!bytes.length || bytes.length > 10 * 1024 * 1024) throw new Error('File must be between 1 byte and 10MB');
@@ -18,7 +18,7 @@ export async function createUserDelivery(input: { userId: string; adminId: strin
   // Store new manual documents in MySQL, encrypted at rest. This avoids
   // dependence on Supabase and is durable across Railway redeploys. Existing
   // Supabase deliveries remain supported below for backward compatibility.
-  const delivery = await prisma.userDelivery.create({ data: { userId: input.userId, createdByAdminId: input.adminId, title: input.title, description: input.description, fileName: safeName, mimeType: input.mimeType, filePath: `database:${crypto.randomUUID()}`, inlineData: sealPII({ base64: bytes.toString('base64') }), fileSize: bytes.length, reference: input.reference } });
+  const delivery = await prisma.userDelivery.create({ data: { userId: input.userId, createdByAdminId: input.adminId, title: input.title, description: input.description, fileName: safeName, mimeType: input.mimeType, filePath: `database:${crypto.randomUUID()}`, inlineData: sealPII({ base64: bytes.toString('base64'), outcome: input.outcome }), fileSize: bytes.length, reference: input.reference } });
   return delivery;
 }
 
@@ -45,7 +45,14 @@ export async function createUserDeliveryLink(input: { userId: string; adminId: s
 }
 
 export async function listUserDeliveries(userId: string) {
-  return prisma.userDelivery.findMany({ where: { userId }, orderBy: { createdAt: 'desc' }, take: 100 });
+  const rows = await prisma.userDelivery.findMany({ where: { userId }, orderBy: { createdAt: 'desc' }, take: 100 });
+  return rows.map((row) => {
+    const outcome = openPII<{ outcome?: unknown }>(row.inlineData)?.outcome;
+    return {
+      ...row,
+      outcome: outcome === 'failure' ? 'failure' as const : outcome === 'success' ? 'success' as const : null
+    };
+  });
 }
 
 export async function signedDeliveryUrl(userId: string, id: string) {

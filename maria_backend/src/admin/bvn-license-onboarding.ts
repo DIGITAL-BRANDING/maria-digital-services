@@ -1,10 +1,9 @@
 import type { Request, Router } from 'express';
-import { NotificationType, TransactionStatus, TransactionType } from '@prisma/client';
+import { TransactionStatus, TransactionType } from '@prisma/client';
 import { prisma } from '../lib/prisma.js';
 import { decryptBvnLicensePII, renderBvnLicensePdf, type BvnLicenseInput } from '../services/bvn-license-onboarding.service.js';
 import { logAdminAction } from './audit.js';
-import { createUserDelivery } from '../services/user-delivery.service.js';
-import { notifyUser } from '../services/notification.service.js';
+import { deliverUserResult } from '../services/user-delivery-result.service.js';
 
 function escapeHtml(value: string) {
   return value.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
@@ -39,10 +38,17 @@ export function registerBvnLicenseRoutes(router: Router) {
     const hasDocument = Boolean(body.file_base64 || body.file_name || body.mime_type);
     if (hasDocument && (!body.file_base64 || !body.file_name || !['application/pdf','image/png','image/jpeg'].includes(body.mime_type ?? ''))) return res.status(400).json({ error: 'Attached document must be a PDF, PNG or JPG.' });
     try {
-      const delivery = hasDocument ? await createUserDelivery({ userId: tx.userId, adminId: admin.id, title: 'BVN Licence document', description: String(body.note ?? '').slice(0, 500) || 'Your BVN Licence onboarding document is ready for download.', fileName: body.file_name!, mimeType: body.mime_type!, base64: body.file_base64!, reference: tx.reference }) : null;
-      await prisma.transaction.update({ where: { id: tx.id }, data: { status: TransactionStatus.SUCCESS } });
-      await notifyUser({ userId: tx.userId, type: NotificationType.SYSTEM, title: 'BVN Licence request completed', body: delivery ? 'Your completed document is ready in Deliveries.' : String(body.note ?? '').slice(0, 500) || 'Your BVN Licence request has been completed.', data: { delivery_id: delivery?.id, reference: tx.reference } });
-      await logAdminAction({ adminId: admin.id, action: 'COMPLETE_BVN_LICENSE', targetType: 'Transaction', targetId: tx.id, metadata: { reference: tx.reference, deliveryId: delivery?.id } });
+      const result = await deliverUserResult({
+        userId: tx.userId,
+        adminId: admin.id,
+        title: 'BVN Licence request result',
+        message: String(body.note ?? '').slice(0, 500) || 'Your BVN Licence request has been completed successfully.',
+        reference: tx.reference,
+        outcome: 'success',
+        file: hasDocument ? { fileName: body.file_name!, mimeType: body.mime_type!, base64: body.file_base64! } : undefined,
+        afterDeliveryCreated: async () => { await prisma.transaction.update({ where: { id: tx.id }, data: { status: TransactionStatus.SUCCESS } }); }
+      });
+      await logAdminAction({ adminId: admin.id, action: 'COMPLETE_BVN_LICENSE', targetType: 'Transaction', targetId: tx.id, metadata: { reference: tx.reference, deliveryId: result.delivery.id, emailSent: result.emailSent } });
       res.json({ ok: true });
     } catch (error) { res.status(422).json({ error: error instanceof Error ? error.message : 'Could not complete request.' }); }
   });

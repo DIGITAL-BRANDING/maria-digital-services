@@ -78,6 +78,7 @@ export async function notifyUser(params: {
   title: string;
   body: string;
   data?: Prisma.InputJsonValue;
+  showAsPopup?: boolean;
 }) {
   const notification = await prisma.notification.create({
     data: {
@@ -86,7 +87,8 @@ export async function notifyUser(params: {
       type: params.type,
       title: params.title,
       body: params.body,
-      data: params.data
+      data: params.data,
+      showAsPopup: params.showAsPopup ?? false
     }
   });
 
