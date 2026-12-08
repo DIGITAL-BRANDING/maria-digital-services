@@ -695,6 +695,18 @@ export async function purchaseBvnSlip(params: { userId: string; bvn: string; tie
 export type AsyncSubmitResult = { reference: string; ticketId: string; balanceAfter: number };
 export type AsyncStatusResult = { ticketId: string; status: 'pending' | 'success' | 'failed'; response: Record<string, unknown> | null };
 
+function ktechProviderReference(raw: unknown): string | undefined {
+  const record = (value: unknown): Record<string, unknown> | undefined =>
+    value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
+  const outer = record(raw);
+  const data = record(outer?.data);
+  const nestedData = record(data?.data);
+  for (const candidate of [outer?.provider_reference, outer?.reference, data?.provider_reference, data?.reference, nestedData?.provider_reference, nestedData?.reference]) {
+    if (typeof candidate === 'string' && candidate.trim()) return candidate.trim();
+  }
+  return undefined;
+}
+
 /**
  * Shared by all five async flows. Debits immediately (the wallet charge
  * happens at submit time, same as the upstream provider's own docs
@@ -758,6 +770,7 @@ async function submitAsyncService(params: {
   }
 
   const existingMetadata = debit.transaction.metadata as Record<string, unknown> | null;
+  const providerReference = params.provider === 'ktech' ? ktechProviderReference(result.raw) : undefined;
   await prisma.transaction.update({
     where: { id: debit.transaction.id },
     data: {
@@ -768,6 +781,7 @@ async function submitAsyncService(params: {
         ...params.operational,
         unit_price: price.unitPrice,
         ticket_id: result.ticketId,
+        ...(providerReference ? { provider_reference: providerReference } : {}),
         pii: mergeSealedPII(existingMetadata?.pii, { ...params.pii, submit_raw: result.raw })
       } as Prisma.InputJsonValue
       // status intentionally left PENDING - see checkAsyncServiceStatus below.
@@ -1172,6 +1186,7 @@ export async function settleKtechTicket(params: {
       { metadata: { path: ['ticket_id'], equals: params.ticketId } }
     ] : []),
     ...(params.reference ? [{ reference: params.reference }] : []),
+    ...(params.reference ? [{ metadata: { path: ['provider_reference'], equals: params.reference } }] : []),
     ...(params.clientReference ? [
       { id: params.clientReference },
       { reference: params.clientReference },
@@ -1179,7 +1194,7 @@ export async function settleKtechTicket(params: {
     ] : [])
   ];
   if (identifiers.length === 0) return { handled: false as const };
-  const transaction = await prisma.transaction.findFirst({
+  let transaction = await prisma.transaction.findFirst({
     where: {
       // Some existing MariaDigital async rows were created while the provider
       // was labelled Techhub; MDL callbacks identify the same stored ticket.
@@ -1190,6 +1205,30 @@ export async function settleKtechTicket(params: {
       OR: identifiers
     }
   });
+  // K-Tech's transaction.updated event may use its own MDL reference, while
+  // the ticket submit response stores that provider reference inside encrypted
+  // submit_raw for older rows. Match it there as a safe fallback, then persist
+  // the searchable mapping for subsequent retries.
+  if (!transaction && params.reference) {
+    const pendingTransactions = await prisma.transaction.findMany({
+      where: {
+        provider: { in: ['ktech', 'techhub', 'ktech_dispatching'] },
+        type: TransactionType.IDENTITY_SERVICE_REQUEST,
+        status: TransactionStatus.PENDING
+      }
+    });
+    transaction = pendingTransactions.find((candidate) => {
+      const pii = decryptTransactionPII(candidate.metadata);
+      return ktechProviderReference(pii?.submit_raw) === params.reference;
+    }) ?? null;
+    if (transaction) {
+      const metadata = transaction.metadata as Record<string, unknown> | null;
+      await prisma.transaction.update({
+        where: { id: transaction.id },
+        data: { metadata: { ...metadata, provider_reference: params.reference } as Prisma.InputJsonValue }
+      });
+    }
+  }
   if (!transaction) return { handled: false as const };
 
   const outcome = await settleAsyncTransaction(transaction, {
@@ -1667,6 +1706,7 @@ export async function manuallyDispatchPendingTicketToKtech(transactionId: string
   }
 
   const dispatchedAt = new Date().toISOString();
+  const providerReference = ktechProviderReference(result.raw);
   await prisma.transaction.updateMany({
     where: { id: transaction.id, provider: 'ktech_dispatching', status: TransactionStatus.PENDING },
     data: {
@@ -1676,6 +1716,7 @@ export async function manuallyDispatchPendingTicketToKtech(transactionId: string
         ...metadata,
         provider: 'ktech',
         ticket_id: result.ticketId,
+        ...(providerReference ? { provider_reference: providerReference } : {}),
         manual_provider_dispatch: { provider: 'ktech', attempted_at: dispatchedAt, dispatched_at: dispatchedAt },
         pii: mergeSealedPII(metadata?.pii, { submit_raw: result.raw })
       } as Prisma.InputJsonValue
