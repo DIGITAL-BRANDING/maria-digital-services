@@ -18,7 +18,7 @@ import {
   type TechhubSlipTier,
   type TechhubSlipResult
 } from './techhub.service.js';
-import { ktechService, ktechNinService, ktechBvnService, type KtechNinSlipTier } from './ktech.service.js';
+import { ktechService, ktechPersonalizationService, ktechNinService, ktechBvnService, type KtechNinSlipTier } from './ktech.service.js';
 import { hubbuService } from './hubbu.service.js';
 import { flagPendingReconciliation } from './provider-reconciliation.service.js';
 
@@ -1229,14 +1229,14 @@ export function submitPersonalization(params: { userId: string; trackingId: stri
       description: 'NIN personalization request', operational: { provider }, pii: { tracking_id: params.trackingId },
       idempotencyKey: params.idempotencyKey,
       call: (reference) => provider === 'ktech'
-        ? ktechService.submitPersonalization(params.trackingId, reference)
+        ? ktechPersonalizationService.submitPersonalization(params.trackingId, reference)
         : techhubService.submitPersonalization(params.trackingId)
     })
   );
 }
 export async function checkPersonalizationStatus(params: { userId: string; ticketId: string }) {
   return checkAsyncServiceStatus({ userId: params.userId, ticketId: params.ticketId, call: (id, provider) =>
-    provider === 'ktech' ? ktechService.checkPersonalization(id) : techhubService.checkPersonalization(id) });
+    provider === 'ktech' ? ktechPersonalizationService.checkPersonalization(id) : techhubService.checkPersonalization(id) });
 }
 
 export function submitBvnRetrieval(params: {
@@ -1595,9 +1595,11 @@ export async function manuallyDispatchPendingTicketToKtech(transactionId: string
   }
 
   try {
-    ktechService.assertConfigured();
+    (service === 'NIN_PERSONALIZATION' ? ktechPersonalizationService : ktechService).assertConfigured();
   } catch {
-    return { ok: false as const, message: 'K-Tech is not configured. Check the KTECH_API_KEY setting.' };
+    return { ok: false as const, message: service === 'NIN_PERSONALIZATION'
+      ? 'K-Tech Personalization is not configured. Check KTECH_PERSONALIZATION_API_KEY (or its async fallback).'
+      : 'K-Tech is not configured. Check the KTECH_API_KEY setting.' };
   }
 
   const claimed = await prisma.transaction.updateMany({
@@ -1611,7 +1613,7 @@ export async function manuallyDispatchPendingTicketToKtech(transactionId: string
     result = service.startsWith('NIN_VALIDATION_')
       ? await ktechService.submitNinValidation(nin!, validationType, transaction.reference)
       : service === 'NIN_PERSONALIZATION'
-        ? await ktechService.submitPersonalization(trackingId!, transaction.reference)
+        ? await ktechPersonalizationService.submitPersonalization(trackingId!, transaction.reference)
         : await ktechService.submitIpeClearance(trackingId!, transaction.reference);
   } catch (error) {
     result = { ok: false, message: error instanceof Error ? error.message : 'K-Tech dispatch failed.', raw: null };

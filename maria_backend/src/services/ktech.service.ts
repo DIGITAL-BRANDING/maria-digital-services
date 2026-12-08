@@ -114,7 +114,7 @@ const KTECH_FAILED_STATUSES = new Set([
   'failed', 'failure', 'rejected', 'declined', 'error', 'cancelled', 'canceled', 'reversed', 'refunded'
 ]);
 
-export type KtechAccount = 'legacy' | 'nin' | 'bvn' | 'async' | 'vtu';
+export type KtechAccount = 'legacy' | 'nin' | 'bvn' | 'async' | 'personalization' | 'vtu';
 
 export class KtechService {
   constructor(private readonly account: KtechAccount = 'async') {}
@@ -127,9 +127,13 @@ export class KtechService {
     const accountKey = this.account === 'nin' ? env.KTECH_NIN_API_KEY
       : this.account === 'bvn' ? env.KTECH_BVN_API_KEY
         : this.account === 'async' ? env.KTECH_ASYNC_API_KEY
-          : this.account === 'vtu' ? env.KTECH_VTU_API_KEY
-            : undefined;
-  const key = accountKey || (this.account === 'vtu' ? env.KTECH_ASYNC_API_KEY : undefined) || env.KTECH_API_KEY;
+          : this.account === 'personalization' ? env.KTECH_PERSONALIZATION_API_KEY
+            : this.account === 'vtu' ? env.KTECH_VTU_API_KEY
+              : undefined;
+    const key = accountKey
+      || (this.account === 'personalization' ? env.KTECH_ASYNC_API_KEY : undefined)
+      || (this.account === 'vtu' ? env.KTECH_ASYNC_API_KEY : undefined)
+      || env.KTECH_API_KEY;
     if (!key) throw new ApiError(500, `K-Tech ${this.account} account is not configured`, 'KTECH_NOT_CONFIGURED');
     return key;
   }
@@ -400,6 +404,7 @@ export class KtechService {
 }
 
 export const ktechService = new KtechService('async');
+export const ktechPersonalizationService = new KtechService('personalization');
 export const ktechNinService = new KtechService('nin');
 export const ktechBvnService = new KtechService('bvn');
 export const ktechAsyncService = ktechService;

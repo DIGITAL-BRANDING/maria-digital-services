@@ -93,6 +93,7 @@ const EnvSchema = z.object({
   KTECH_NIN_API_KEY: z.string().optional(),
   KTECH_BVN_API_KEY: z.string().optional(),
   KTECH_ASYNC_API_KEY: z.string().optional(),
+  KTECH_PERSONALIZATION_API_KEY: z.string().optional(),
   KTECH_VTU_API_KEY: z.string().optional(),
   HUBBU_BASE_URL: z.string().url().default('https://hubbu.com.ng/api/v1'),
   HUBBU_API_KEY: z.string().optional(),
