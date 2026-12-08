@@ -2,6 +2,7 @@ import { Prisma, TransactionStatus, TransactionType } from '@prisma/client';
 import { prisma } from '../lib/prisma.js';
 import { koboToNaira } from '../lib/money.js';
 import { sendTicketSubmittedEmails, sendTicketProcessingEmail, sendTicketCompletedEmails } from '../lib/email.js';
+import { openPII } from '../lib/pii.js';
 
 export const EMAIL_TICKET_TYPES = new Set<TransactionType>([
   TransactionType.IDENTITY_SERVICE_REQUEST,
@@ -18,6 +19,19 @@ export const EMAIL_TICKET_TYPES = new Set<TransactionType>([
 function serviceLabel(value: unknown, description: string) {
   if (typeof value === 'string' && value.trim()) return value.replaceAll('_', ' ');
   return description.replace(/\s*[—–-]\s*/g, ' ').trim() || 'service request';
+}
+
+function completionMessage(value: unknown): string | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const record = value as Record<string, unknown>;
+  for (const [key, item] of Object.entries(record)) {
+    if (['message', 'description', 'note', 'remarks'].includes(key.toLowerCase()) && typeof item === 'string' && item.trim()) return item.trim().slice(0, 500);
+  }
+  for (const item of Object.values(record)) {
+    const nested = completionMessage(item);
+    if (nested) return nested;
+  }
+  return undefined;
 }
 
 export async function emailTicketSubmitted(transactionId: string) {
@@ -77,6 +91,7 @@ export async function emailTicketCompleted(transactionId: string, deliveryReady:
     });
     if (!transaction || transaction.status !== TransactionStatus.SUCCESS || !EMAIL_TICKET_TYPES.has(transaction.type)) return;
     const metadata = transaction.metadata as Record<string, unknown> | null;
+    const pii = openPII<Record<string, unknown> & { response?: unknown }>(metadata?.pii);
     if (metadata?.completion_email_sent_at) return;
     const result = await sendTicketCompletedEmails({
       to: transaction.user.email,
@@ -84,7 +99,8 @@ export async function emailTicketCompleted(transactionId: string, deliveryReady:
       service: serviceLabel(metadata?.service, transaction.description),
       reference: transaction.reference,
       provider: transaction.provider === 'ktech' || transaction.provider === 'ktech_dispatching' ? 'K-Tech' : 'Techhub',
-      deliveryReady
+      deliveryReady,
+      message: completionMessage(pii?.response)
     });
     if (!result.userSent && !result.adminSent) return;
     await prisma.transaction.update({

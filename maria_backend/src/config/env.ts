@@ -97,12 +97,15 @@ const EnvSchema = z.object({
   KTECH_VTU_API_KEY: z.string().optional(),
   HUBBU_BASE_URL: z.string().url().default('https://hubbu.com.ng/api/v1'),
   HUBBU_API_KEY: z.string().optional(),
-  // The "webhook secret" shown next to the callback URL on the K-Tech partner
-  // dashboard. Without it POST /api/webhooks/ktech answers 503 (see
-  // webhook.routes.ts) - which is exactly what the dashboard reports as
-  // "Webhook test was not delivered yet (status: pending)".
+  // K-Tech signs callbacks per partner account. Each configured account secret
+  // is accepted by the shared /api/webhooks/ktech receiver; the legacy secret
+  // remains supported for accounts not yet migrated.
   KTECH_WEBHOOK_SECRET: z.string().optional(),
   KTECH_ASYNC_WEBHOOK_SECRET: z.string().optional(),
+  KTECH_NIN_WEBHOOK_SECRET: z.string().optional(),
+  KTECH_BVN_WEBHOOK_SECRET: z.string().optional(),
+  KTECH_PERSONALIZATION_WEBHOOK_SECRET: z.string().optional(),
+  KTECH_VTU_WEBHOOK_SECRET: z.string().optional(),
   // Shared secret returned once by Major Data Link when this partner registers
   // its callback URL. It is only used to verify MDL's signed outbound events.
   MDL_WEBHOOK_SECRET: z.string().min(16).optional(),

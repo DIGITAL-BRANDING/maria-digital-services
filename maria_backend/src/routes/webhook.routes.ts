@@ -245,18 +245,29 @@ export function normalizeKtechTicketStatus(value: unknown): 'pending' | 'success
   return undefined;
 }
 
-// Public, non-sensitive readiness check for the K-Tech partner dashboard
-// (same idea as GET /katpay above): open this URL in a browser to confirm the
-// route exists on the deployed backend and that KTECH_WEBHOOK_SECRET is loaded.
+function ktechWebhookSecrets() {
+  const candidates: Array<[string, string | undefined]> = [
+    ['personalization', env.KTECH_PERSONALIZATION_WEBHOOK_SECRET],
+    ['nin', env.KTECH_NIN_WEBHOOK_SECRET],
+    ['bvn', env.KTECH_BVN_WEBHOOK_SECRET],
+    ['async', env.KTECH_ASYNC_WEBHOOK_SECRET],
+    ['vtu', env.KTECH_VTU_WEBHOOK_SECRET],
+    ['legacy', env.KTECH_WEBHOOK_SECRET]
+  ];
+  return candidates.filter((entry): entry is [string, string] => typeof entry[1] === 'string' && entry[1].length > 0);
+}
+
+// Public, non-sensitive readiness check for each K-Tech partner account.
 webhookRoutes.get('/ktech', (_req, res) => {
-  const webhookSecret = env.KTECH_ASYNC_WEBHOOK_SECRET || env.KTECH_WEBHOOK_SECRET;
+  const configuredAccounts = ktechWebhookSecrets().map(([account]) => account);
   res.json({
     status: true,
     webhook: 'ktech',
-    ready: Boolean(webhookSecret),
-    message: webhookSecret
-      ? 'POST signed K-Tech events to this path'
-      : 'KTECH_ASYNC_WEBHOOK_SECRET or KTECH_WEBHOOK_SECRET is not set on the server - deliveries will be rejected with 503'
+    ready: configuredAccounts.length > 0,
+    configured_accounts: configuredAccounts,
+    message: configuredAccounts.length
+      ? 'Register this callback URL in each listed K-Tech account'
+      : 'Set at least one K-Tech webhook secret in Railway Variables'
   });
 });
 
@@ -273,13 +284,13 @@ webhookRoutes.get('/ktech', (_req, res) => {
  * the right thing:
  *   - 200: accepted (including tests, and events we deliberately don't act on)
  *   - 401: signature/secret did not match  -> fix the secret, do not retry blindly
- *   - 503: KTECH_WEBHOOK_SECRET missing on OUR side -> retry later
+ *   - 503: no K-Tech account webhook secret is configured on OUR side -> retry later
  *   - 500: we failed while processing a valid event -> K-Tech should retry
  */
 webhookRoutes.post('/ktech', async (req, res) => {
-  const secret = env.KTECH_ASYNC_WEBHOOK_SECRET || env.KTECH_WEBHOOK_SECRET;
-  if (!secret) {
-    console.error('[ktech-webhook] rejected - KTECH_WEBHOOK_SECRET is not configured on this server');
+  const secrets = ktechWebhookSecrets();
+  if (secrets.length === 0) {
+    console.error('[ktech-webhook] rejected - no K-Tech webhook secrets are configured on this server');
     return res.status(503).json({ error: 'Webhook secret not configured' });
   }
 
@@ -292,12 +303,22 @@ webhookRoutes.post('/ktech', async (req, res) => {
     return res.status(400).json({ error: 'Could not read request body' });
   }
 
-  const verification = verifyPartnerWebhook({ secret, rawBody, headers: req.headers });
-  if (verification.valid === false) {
+  let verification: ReturnType<typeof verifyPartnerWebhook> | undefined;
+  let verifiedAccount: string | undefined;
+  for (const [account, secret] of secrets) {
+    const candidate = verifyPartnerWebhook({ secret, rawBody, headers: req.headers });
+    if (candidate.valid) {
+      verification = candidate;
+      verifiedAccount = account;
+      break;
+    }
+    verification = candidate;
+  }
+  if (!verification || verification.valid === false) {
     // Header NAMES only - never values, the secret, or the body.
     console.error('[ktech-webhook] rejected - signature check failed', {
-      reason: verification.reason,
-      headersSeen: verification.headersSeen,
+      reason: verification?.valid === false ? verification.reason : 'No configured account secret matched',
+      headersSeen: verification?.valid === false ? verification.headersSeen : [],
       bodyByteLength: rawBody.length
     });
     return res.status(401).json({ error: 'Invalid signature' });
@@ -313,20 +334,25 @@ webhookRoutes.post('/ktech', async (req, res) => {
 
   const eventName = String(payload.event ?? payload.event_type ?? payload.type ?? '').toLowerCase();
   const data: Record<string, any> = payload.data && typeof payload.data === 'object' ? payload.data : payload;
-  console.log('[ktech-webhook] received', { event: eventName || null, verifiedBy: `${verification.scheme} via ${verification.header}` });
+  console.log('[ktech-webhook] received', { event: eventName || null, verifiedAccount, verifiedBy: `${verification.scheme} via ${verification.header}` });
 
   // Dashboard "send test webhook" button.
   if (payload.test === true || /(^|[._-])(test|ping)($|[._-])/.test(eventName)) {
     return res.status(200).json({ ok: true, test: true });
   }
 
-  const ticketId = data.ticket_id ?? data.ticketId ?? payload.ticket_id;
+  const nestedCandidates = [data.response, data.result, data.output, data.completion, payload.result]
+    .filter((value): value is Record<string, any> => Boolean(value && typeof value === 'object' && !Array.isArray(value)));
+  const nestedOutcome = nestedCandidates.find((value) => value.status !== undefined || value.ticket_id !== undefined || value.ticketId !== undefined) ?? nestedCandidates[0];
+  const ticketId = data.ticket_id ?? data.ticketId ?? payload.ticket_id ?? nestedOutcome?.ticket_id ?? nestedOutcome?.ticketId;
   // K-Tech's documented transaction.updated webhook uses the original
   // transaction reference and may omit ticket_id entirely. Match it against
   // our debit transaction reference so async service outcomes still settle.
-  const reference = data.reference ?? payload.reference;
-  const clientReference = typeof data.client_reference === 'string' ? data.client_reference : null;
-  const status = normalizeKtechTicketStatus(data.status ?? payload.status);
+  const reference = data.reference ?? payload.reference ?? nestedOutcome?.reference;
+  const clientReference = typeof data.client_reference === 'string'
+    ? data.client_reference
+    : typeof nestedOutcome?.client_reference === 'string' ? nestedOutcome.client_reference : null;
+  const status = normalizeKtechTicketStatus(data.status ?? payload.status ?? nestedOutcome?.status);
   if ((typeof ticketId !== 'string' && typeof reference !== 'string' && !clientReference) || !status) {
     // Not a ticket outcome we know how to act on. Acknowledge so K-Tech doesn't retry forever.
     console.warn('[ktech-webhook] acknowledged but not acted on', { event: eventName || null, hasTicketId: typeof ticketId === 'string', hasReference: typeof reference === 'string', status: data.status ?? null });
@@ -334,7 +360,7 @@ webhookRoutes.post('/ktech', async (req, res) => {
   }
 
   try {
-    const nestedCandidate = data.response ?? data.result ?? data.output ?? data.file ?? data.document;
+    const nestedCandidate = data.response ?? data.result ?? data.output ?? data.file ?? data.document ?? payload.result;
     let nestedResponse: Record<string, unknown> = {};
     if (nestedCandidate && typeof nestedCandidate === 'object' && !Array.isArray(nestedCandidate)) {
       nestedResponse = nestedCandidate as Record<string, unknown>;

@@ -113,7 +113,7 @@ export function verifyPartnerWebhook(params: { secret: string; rawBody: Buffer; 
 
   return {
     valid: false,
-    reason: headersSeen.length ? 'No signature/secret header matched KTECH_WEBHOOK_SECRET' : 'No signature or secret header was sent',
+    reason: headersSeen.length ? 'No signature/secret header matched any configured K-Tech account secret' : 'No signature or secret header was sent',
     headersSeen
   };
 }

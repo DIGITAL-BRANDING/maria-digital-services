@@ -191,7 +191,9 @@ export function createApp() {
   // callback path shown there (`/mld/webooks`). Keep that saved URL working
   // while the canonical URL remains `/api/webhooks/ktech`. Both paths pass
   // through the same signature validation and settlement handler.
-  app.use(['/mld/webooks', '/mld/webhooks'], express.raw({ type: '*/*' }), (req, res, next) => {
+  // Some accounts also have `/webhooks/mdl` saved in the dashboard; route that
+  // callback to the same K-Tech handler so the configured test event can reach it.
+  app.use(['/mld/webooks', '/mld/webhooks', '/webhooks/mdl'], express.raw({ type: '*/*' }), (req, res, next) => {
     req.url = '/ktech';
     webhookRoutes(req, res, next);
   });

@@ -11,6 +11,7 @@ import { emailTicketCompleted } from './service-ticket-email.service.js';
 import { recordProviderDebit, recordProviderRefundCredit } from './provider-ledger.service.js';
 import { providerSignalsRefund } from '../lib/provider-refund.js';
 import { createUserDelivery, createUserDeliveryLink } from './user-delivery.service.js';
+import { renderUserDeliverySlip } from './user-delivery-result.service.js';
 import {
   techhubService,
   type TechhubAsyncSubmitResult,
@@ -919,7 +920,7 @@ async function deliverAsyncResult(transaction: Prisma.TransactionGetPayload<Reco
   ]);
   const filePayload = findFilePayload(response);
   base64 ??= filePayload?.base64;
-  if (!url && !base64) {
+  if (!url && !base64 && !message) {
     // Logs key names only, never values, so the next provider response shape is visible.
     console.info('[async-delivery] provider returned no result file', { reference: transaction.reference, keys: Object.keys(response).join(',') });
     return null;
@@ -937,6 +938,22 @@ async function deliverAsyncResult(transaction: Prisma.TransactionGetPayload<Reco
   const fileName = filePayload?.fileName || findResponseValue(response, ['file_name', 'filename']) || `${transaction.reference}.pdf`;
   if (url) {
     const delivery = await createUserDeliveryLink({ userId: transaction.userId, adminId: admin.id, title, description, fileName, mimeType: findResponseValue(response, ['mime_type', 'content_type']) || 'application/pdf', url, reference: transaction.reference });
+    return { id: delivery.id, created: true };
+  }
+  if (!base64) {
+    const resultMessage = message?.slice(0, 500) || 'Your request was completed successfully.';
+    const pdf = await renderUserDeliverySlip({ title, message: resultMessage, reference: transaction.reference, outcome: 'success' });
+    const delivery = await createUserDelivery({
+      userId: transaction.userId,
+      adminId: admin.id,
+      title,
+      description: resultMessage,
+      fileName: `${transaction.reference}-result.pdf`,
+      mimeType: 'application/pdf',
+      base64: pdf.toString('base64'),
+      reference: transaction.reference,
+      outcome: 'success'
+    });
     return { id: delivery.id, created: true };
   }
   const dataUriMime = base64?.match(/^data:([^;]+);base64,/)?.[1];
@@ -957,7 +974,8 @@ async function notifyAsyncResult(transaction: Prisma.TransactionGetPayload<Recor
     type: 'SYSTEM',
     title: status === 'success' ? `${service} completed` : `${service} update`,
     body,
-    data: { transactionId: transaction.id, reference: transaction.reference, ...(deliveryId ? { delivery_id: deliveryId } : {}) }
+    data: { transactionId: transaction.id, reference: transaction.reference, ...(deliveryId ? { delivery_id: deliveryId } : {}) },
+    showAsPopup: true
   });
 }
 
@@ -1088,8 +1106,9 @@ async function settleAsyncTransaction(
       userId: transaction.userId,
       type: 'WALLET',
       title: 'IPE Clearance was not successful',
-      body: `Your IPE Clearance request (₦${koboToNaira(transaction.amountKobo).toLocaleString('en-NG', { minimumFractionDigits: 2 })}) could not be completed. This service is non-refundable once submitted, so the charge stands - please double-check the Tracking ID before submitting again.`,
-      data: { transactionId: transaction.id }
+      body: [findResponseValue(result.response, ['message', 'description', 'note', 'remarks'])?.slice(0, 400), `Your IPE Clearance request (₦${koboToNaira(transaction.amountKobo).toLocaleString('en-NG', { minimumFractionDigits: 2 })}) could not be completed. This service is non-refundable once submitted, so the charge stands - please double-check the Tracking ID before submitting again.`].filter(Boolean).join(' '),
+      data: { transactionId: transaction.id },
+      showAsPopup: true
     });
   }
   return { ticketId: result.ticketId, status: 'failed', response: result.response };
@@ -1528,7 +1547,7 @@ export async function listServiceTickets(userId: string, services: string | stri
         service: String(metadata?.service ?? ''),
         ticket_id: typeof metadata?.ticket_id === 'string' ? metadata.ticket_id : null,
         status: transaction.status.toLowerCase(),
-        message: friendlyTicketMessage(transaction.status),
+       message: findResponseValue(pii?.response, ['message', 'description', 'note', 'remarks'])?.slice(0, 500) || friendlyTicketMessage(transaction.status),
         amount: koboToNaira(transaction.amountKobo),
         tracking_id: typeof pii?.tracking_id === 'string' ? pii.tracking_id : null,
         nin: typeof pii?.nin === 'string' ? pii.nin : null,
