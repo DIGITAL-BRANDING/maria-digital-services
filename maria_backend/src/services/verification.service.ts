@@ -1603,11 +1603,9 @@ export async function listServiceTickets(userId: string, services: string | stri
 }
 
 /**
- * Decrypts the PII sealed on a verification Transaction's metadata. The ONE
- * place this is ever called from is the "View PII" admin action on the
- * Transaction resource (src/admin/resources/transaction.resource.ts), which
- * is SUPER_ADMIN-gated and writes an AdminAuditLog row every time it's used -
- * see that file for the access-control and audit-trail side of this.
+ * Decrypts the PII sealed on a verification Transaction's metadata. Call only
+ * from SUPER_ADMIN-gated, audit-logged admin views/actions; never from a
+ * user-facing endpoint.
  */
 export function decryptTransactionPII(metadata: unknown): Record<string, unknown> | null {
   const parsed = metadata as Record<string, unknown> | null;
