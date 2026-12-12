@@ -114,7 +114,7 @@ const KTECH_FAILED_STATUSES = new Set([
   'failed', 'failure', 'rejected', 'declined', 'error', 'cancelled', 'canceled', 'reversed', 'refunded'
 ]);
 
-export type KtechAccount = 'legacy' | 'nin' | 'bvn' | 'async' | 'personalization' | 'vtu';
+export type KtechAccount = 'legacy' | 'nin' | 'bvn' | 'async' | 'ipe' | 'validation' | 'personalization' | 'vtu';
 
 export class KtechService {
   constructor(private readonly account: KtechAccount = 'async') {}
@@ -127,13 +127,12 @@ export class KtechService {
     const accountKey = this.account === 'nin' ? env.KTECH_NIN_API_KEY
       : this.account === 'bvn' ? env.KTECH_BVN_API_KEY
         : this.account === 'async' ? env.KTECH_ASYNC_API_KEY
-          : this.account === 'personalization' ? env.KTECH_PERSONALIZATION_API_KEY
-            : this.account === 'vtu' ? env.KTECH_VTU_API_KEY
+          : this.account === 'ipe' ? env.KTECH_IPE_API_KEY
+            : this.account === 'validation' ? env.KTECH_VALIDATION_API_KEY
+              : this.account === 'personalization' ? env.KTECH_PERSONALIZATION_API_KEY
+                : this.account === 'vtu' ? env.KTECH_VTU_API_KEY
               : undefined;
-    const key = accountKey
-      || (this.account === 'personalization' ? env.KTECH_ASYNC_API_KEY : undefined)
-      || (this.account === 'vtu' ? env.KTECH_ASYNC_API_KEY : undefined)
-      || env.KTECH_API_KEY;
+    const key = accountKey || (this.account === 'legacy' ? env.KTECH_API_KEY : undefined);
     if (!key) throw new ApiError(500, `K-Tech ${this.account} account is not configured`, 'KTECH_NOT_CONFIGURED');
     return key;
   }
@@ -231,6 +230,36 @@ export class KtechService {
       return { ok: false, message: userSafeProviderMessage(payload.message, `K-Tech rejected the TIN request (HTTP ${response.status}).`), raw: payload };
     }
     return { ok: true, reference, message: payload.message ?? 'TIN generation request queued', raw: payload };
+  }
+
+  async submitIdentityRequest(path: '/identity/jamb' | '/identity/cac', body: Record<string, unknown>, idempotencyKey: string): Promise<TechhubAsyncSubmitResult> {
+    if (env.MOCK_KTECH) return { ok: true, ticketId: `MOCK-KTECH-${Date.now()}`, message: 'Request submitted (mock)', raw: { mock: true } };
+    let response: Response;
+    try {
+      response = await fetch(`${this.baseUrl()}${path}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-API-Key': this.apiKey(), 'Idempotency-Key': idempotencyKey },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(45_000)
+      });
+    } catch (error) {
+      console.error(`[ktech] network error calling ${path}:`, error);
+      return { ok: false, message: 'Could not reach K-Tech. The request may still have been accepted; check status before retrying.', raw: null };
+    }
+    const payload = await response.json().catch(() => ({})) as KtechResponse;
+    const reference = typeof payload.data?.reference === 'string' ? payload.data.reference : undefined;
+    if (typeof payload.data?.balance_after === 'number') {
+      void recordKtechBalance(payload.data.balance_after).catch((error) => console.error('[ktech-balance] failed to record identity request balance:', error));
+    }
+    if (!response.ok || payload.status !== true || !reference) {
+      console.error(`[ktech] identity request failed (path=${path}, http=${response.status}):`, JSON.stringify(payload));
+      return { ok: false, message: userSafeProviderMessage(payload.message, `K-Tech rejected the request (HTTP ${response.status}).`), raw: payload };
+    }
+    return { ok: true, ticketId: reference, message: payload.message ?? 'Request submitted', raw: payload };
+  }
+
+  async checkIdentityRequest(reference: string): Promise<TechhubAsyncStatusResult> {
+    return this.getAsync('/identity/requests', reference);
   }
 
   async checkIpeClearance(ticketId: string) {
@@ -407,6 +436,8 @@ export const ktechService = new KtechService('async');
 export const ktechPersonalizationService = new KtechService('personalization');
 export const ktechNinService = new KtechService('nin');
 export const ktechBvnService = new KtechService('bvn');
+export const ktechIpeService = new KtechService('ipe');
+export const ktechValidationService = new KtechService('validation');
 export const ktechAsyncService = ktechService;
 
 // ---- Data & Airtime ----
@@ -443,7 +474,7 @@ async function ktechRequest(
   path: string,
   options: { body?: Record<string, unknown>; idempotencyKey?: string } = {}
 ): Promise<KtechListResponse> {
-  const key = env.KTECH_VTU_API_KEY || env.KTECH_ASYNC_API_KEY || env.KTECH_API_KEY;
+  const key = env.KTECH_VTU_API_KEY;
   if (!key) throw new ApiError(500, 'K-Tech VTU account is not configured', 'KTECH_NOT_CONFIGURED');
   const headers: Record<string, string> = { 'X-API-Key': key };
   if (options.body) {

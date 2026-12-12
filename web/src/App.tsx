@@ -19,6 +19,7 @@ import VerificationPage from './pages/VerificationPage';
 import NinPhoneVerificationPage from './pages/verification/NinPhoneVerificationPage';
 import PhoneMultiplePage from './pages/verification/PhoneMultiplePage';
 import CacServicesPage from './pages/verification/CacServicesPage';
+import JambServicesPage from './pages/verification/JambServicesPage';
 import BvnVerificationPage from './pages/verification/BvnVerificationPage';
 import IpeClearancePage from './pages/verification/IpeClearancePage';
 import ValidationPage from './pages/verification/ValidationPage';
@@ -107,6 +108,7 @@ export default function App() {
           <Route path="/nin" element={<ProtectedRoute><NinPhoneVerificationPage /></ProtectedRoute>} />
           <Route path="/phone" element={<ProtectedRoute><PhoneMultiplePage /></ProtectedRoute>} />
           <Route path="/cac" element={<ProtectedRoute><CacServicesPage /></ProtectedRoute>} />
+          <Route path="/jamb-services" element={<ProtectedRoute><JambServicesPage /></ProtectedRoute>} />
           <Route path="/tin" element={<ProtectedRoute><TinCertificatePage /></ProtectedRoute>} />
           <Route path="/bvn" element={<ProtectedRoute><BvnVerificationPage /></ProtectedRoute>} />
           <Route path="/ipe" element={<ProtectedRoute><IpeClearancePage /></ProtectedRoute>} />

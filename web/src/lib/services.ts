@@ -140,7 +140,7 @@ export const SERVICES: ServiceItem[] = [
     icon: ClipboardList,
     route: '/jamb-services',
     tint: 'ember',
-    implemented: false,
+    implemented: true,
   },
   {
     label: 'Bulk SMS',

@@ -10,11 +10,13 @@ import { prisma } from '../lib/prisma.js';
 import {
   BULK_SUBMIT_MAX,
   checkBvnRetrievalStatus,
+  checkJambRequestStatus,
   checkDelinkingStatus,
   checkIpeClearanceStatus,
   checkNinValidationStatus,
   checkPersonalizationStatus,
   listServiceTickets,
+  listJambPrices,
   listVerificationPrices,
   getSlipStatus,
   purchaseBvnSlip,
@@ -25,6 +27,7 @@ import {
   submitDelinking,
   submitIpeClearance,
   submitIpeClearanceBulk,
+  submitJambRequest,
   submitNinValidation,
   submitNinValidationBulk,
   submitPersonalization,
@@ -82,6 +85,31 @@ function slipResponse(result: Awaited<ReturnType<typeof purchaseNinByNin>>) {
 verificationRoutes.get('/prices', async (_req, res) => {
   const prices = await listVerificationPrices();
   res.json({ status: true, data: prices });
+});
+
+verificationRoutes.get('/jamb/prices', async (_req, res) => {
+  res.json({ status: true, data: await listJambPrices() });
+});
+
+verificationRoutes.post('/jamb', async (req, res) => {
+  const body = z.object({
+    service: z.enum(['cbt_practice_software', 'original_result', 'admission_letter', 'exam_slip', 'result_slip']),
+    registration_number: z.string().trim().min(5).max(40),
+    candidate_full_name: z.string().trim().min(2).max(160),
+    exam_year: z.number().int().min(1990).max(new Date().getFullYear() + 2),
+    ...pinField
+  }).parse(req.body);
+  await requirePinConfirmation(req.user!.id, body.pin);
+  const result = await submitJambRequest({
+    userId: req.user!.id, service: body.service, registrationNumber: body.registration_number,
+    candidateFullName: body.candidate_full_name, examYear: body.exam_year, idempotencyKey: idempotencyKeyFrom(req)
+  });
+  res.json({ status: true, data: { reference: result.reference, ticket_id: result.ticketId, balance_after: result.balanceAfter } });
+});
+
+verificationRoutes.get('/jamb/:reference', async (req, res) => {
+  const result = await checkJambRequestStatus({ userId: req.user!.id, reference: req.params.reference });
+  res.json({ status: true, data: result });
 });
 
 verificationRoutes.post('/bvn/license-onboarding', async (req, res) => {

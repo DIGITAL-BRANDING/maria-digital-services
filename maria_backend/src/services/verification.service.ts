@@ -19,9 +19,10 @@ import {
   type TechhubSlipTier,
   type TechhubSlipResult
 } from './techhub.service.js';
-import { ktechService, ktechPersonalizationService, ktechNinService, ktechBvnService, type KtechNinSlipTier } from './ktech.service.js';
+import { ktechService, ktechPersonalizationService, ktechNinService, ktechBvnService, ktechIpeService, ktechValidationService, type KtechNinSlipTier } from './ktech.service.js';
 import { hubbuService } from './hubbu.service.js';
 import { flagPendingReconciliation } from './provider-reconciliation.service.js';
+import { decryptCacPII } from './cac.service.js';
 
 type IdentityProvider = 'techhub' | 'ktech' | 'hubbu';
 async function providerForService(service: VerificationServiceKey): Promise<IdentityProvider> {
@@ -65,7 +66,12 @@ const SERVICE_KEYS = [
   'NIN_VALIDATION_VNIN',
   'NIN_PERSONALIZATION',
   'BVN_RETRIEVAL',
-  'IPE_CLEARANCE'
+  'IPE_CLEARANCE',
+  'JAMB_CBT_PRACTICE',
+  'JAMB_ORIGINAL_RESULT',
+  'JAMB_ADMISSION_LETTER',
+  'JAMB_EXAM_SLIP',
+  'JAMB_RESULT_SLIP'
 ] as const;
 
 export type VerificationServiceKey = (typeof SERVICE_KEYS)[number];
@@ -123,7 +129,12 @@ const DEFAULTS: Record<VerificationServiceKey, { label: string; price: number }>
   NIN_VALIDATION_VNIN: { label: 'NIN Validation — v.NIN Validation', price: 360 },
   NIN_PERSONALIZATION: { label: 'NIN Personalization', price: 300 },
   BVN_RETRIEVAL: { label: 'BVN Retrieval', price: 700 },
-  IPE_CLEARANCE: { label: 'IPE Clearance', price: 450 }
+  IPE_CLEARANCE: { label: 'IPE Clearance', price: 450 },
+  JAMB_CBT_PRACTICE: { label: 'JAMB CBT Practice Software', price: 5000 },
+  JAMB_ORIGINAL_RESULT: { label: 'JAMB Original Result', price: 2250 },
+  JAMB_ADMISSION_LETTER: { label: 'JAMB Admission Letter', price: 2000 },
+  JAMB_EXAM_SLIP: { label: 'JAMB Exam Slip', price: 500 },
+  JAMB_RESULT_SLIP: { label: 'JAMB Result Slip', price: 800 }
 };
 
 // Maps the validation_type string Techhub's API (and our own zod enum in
@@ -1201,7 +1212,7 @@ export async function settleKtechTicket(params: {
       // Accept both provider labels, while still requiring an identity request
       // and an exact ticket/reference match.
       provider: { in: ['ktech', 'techhub', 'ktech_dispatching'] },
-      type: TransactionType.IDENTITY_SERVICE_REQUEST,
+      type: { in: [TransactionType.IDENTITY_SERVICE_REQUEST, TransactionType.CAC_SERVICE_REQUEST] },
       OR: identifiers
     }
   });
@@ -1213,7 +1224,7 @@ export async function settleKtechTicket(params: {
     const pendingTransactions = await prisma.transaction.findMany({
       where: {
         provider: { in: ['ktech', 'techhub', 'ktech_dispatching'] },
-        type: TransactionType.IDENTITY_SERVICE_REQUEST,
+        type: { in: [TransactionType.IDENTITY_SERVICE_REQUEST, TransactionType.CAC_SERVICE_REQUEST] },
         status: TransactionStatus.PENDING
       }
     });
@@ -1270,14 +1281,14 @@ export function submitNinValidation(params: { userId: string; nin: string; valid
       pii: { nin: params.nin },
       idempotencyKey: params.idempotencyKey,
       call: (reference) => provider === 'ktech'
-        ? ktechService.submitNinValidation(params.nin, params.validationType, reference)
+        ? ktechValidationService.submitNinValidation(params.nin, params.validationType, reference)
         : techhubService.submitNinValidation(params.nin, params.validationType)
     })
   );
 }
 export async function checkNinValidationStatus(params: { userId: string; ticketId: string }) {
   return checkAsyncServiceStatus({ userId: params.userId, ticketId: params.ticketId, call: (id, provider) =>
-    provider === 'ktech' ? ktechService.checkNinValidation(id) : techhubService.checkNinValidation(id) });
+    provider === 'ktech' ? ktechValidationService.checkNinValidation(id) : techhubService.checkNinValidation(id) });
 }
 
 export function submitPersonalization(params: { userId: string; trackingId: string; idempotencyKey?: string }) {
@@ -1346,12 +1357,46 @@ export function submitIpeClearance(params: { userId: string; trackingId: string;
     userId: params.userId, service: 'IPE_CLEARANCE', provider,
     description: 'IPE clearance request', operational: { provider }, pii: { tracking_id: params.trackingId },
     idempotencyKey: params.idempotencyKey,
-    call: (reference) => ktechService.submitIpeClearance(params.trackingId, reference)
+    call: (reference) => ktechIpeService.submitIpeClearance(params.trackingId, reference)
   });
 }
 export async function checkIpeClearanceStatus(params: { userId: string; ticketId: string }) {
   return checkAsyncServiceStatus({ userId: params.userId, ticketId: params.ticketId, call: (id, provider) =>
-    provider === 'ktech' ? ktechService.checkIpeClearance(id) : techhubService.checkIpeClearance(id) });
+    provider === 'ktech' ? ktechIpeService.checkIpeClearance(id) : techhubService.checkIpeClearance(id) });
+}
+
+export const JAMB_SERVICES = {
+  cbt_practice_software: { key: 'JAMB_CBT_PRACTICE', title: 'JAMB CBT Practice Software', apiService: 'cbt_practice_software' },
+  original_result: { key: 'JAMB_ORIGINAL_RESULT', title: 'JAMB Original Result', apiService: 'original_result' },
+  admission_letter: { key: 'JAMB_ADMISSION_LETTER', title: 'JAMB Admission Letter', apiService: 'admission_letter' },
+  exam_slip: { key: 'JAMB_EXAM_SLIP', title: 'JAMB Exam Slip', apiService: 'exam_slip' },
+  result_slip: { key: 'JAMB_RESULT_SLIP', title: 'JAMB Result Slip', apiService: 'result_slip' }
+} as const;
+export type JambServiceType = keyof typeof JAMB_SERVICES;
+
+export async function listJambPrices() {
+  return Promise.all(Object.entries(JAMB_SERVICES).map(async ([type, item]) => {
+    const row = await getOrCreateVerificationPricingRow(item.key);
+    return { type, title: item.title, unitPrice: koboToNaira(row.sellingPriceKobo ?? row.providerCostKobo), isActive: row.isActive };
+  }));
+}
+
+export function submitJambRequest(params: { userId: string; service: JambServiceType; registrationNumber: string; candidateFullName: string; examYear: number; idempotencyKey?: string }) {
+  const item = JAMB_SERVICES[params.service];
+  return submitAsyncService({
+    userId: params.userId, service: item.key, provider: 'ktech', description: item.title,
+    operational: { jamb_service: params.service, provider: 'ktech' },
+    pii: { registration_number: params.registrationNumber, candidate_full_name: params.candidateFullName, exam_year: params.examYear },
+    idempotencyKey: params.idempotencyKey,
+    call: (reference) => ktechService.submitIdentityRequest('/identity/jamb', {
+      service: item.apiService, registration_number: params.registrationNumber,
+      candidate_full_name: params.candidateFullName, exam_year: params.examYear
+    }, reference)
+  });
+}
+
+export function checkJambRequestStatus(params: { userId: string; reference: string }) {
+  return checkAsyncServiceStatus({ userId: params.userId, ticketId: params.reference, call: (id) => ktechService.checkIdentityRequest(id) });
 }
 
 // ── Bulk submit (NIN Validation + IPE Clearance) ───────────────────
@@ -1659,11 +1704,12 @@ export async function manuallyDispatchPendingTicketToKtech(transactionId: string
   }
 
   try {
-    (service === 'NIN_PERSONALIZATION' ? ktechPersonalizationService : ktechService).assertConfigured();
+    (service === 'NIN_PERSONALIZATION' ? ktechPersonalizationService
+      : service === 'IPE_CLEARANCE' ? ktechIpeService : ktechValidationService).assertConfigured();
   } catch {
-    return { ok: false as const, message: service === 'NIN_PERSONALIZATION'
-      ? 'K-Tech Personalization is not configured. Check KTECH_PERSONALIZATION_API_KEY (or its async fallback).'
-      : 'K-Tech is not configured. Check the KTECH_API_KEY setting.' };
+    const keyName = service === 'NIN_PERSONALIZATION' ? 'KTECH_PERSONALIZATION_API_KEY'
+      : service === 'IPE_CLEARANCE' ? 'KTECH_IPE_API_KEY' : 'KTECH_VALIDATION_API_KEY';
+    return { ok: false as const, message: `K-Tech is not configured. Check ${keyName}.` };
   }
 
   const claimed = await prisma.transaction.updateMany({
@@ -1675,10 +1721,10 @@ export async function manuallyDispatchPendingTicketToKtech(transactionId: string
   let result: TechhubAsyncSubmitResult;
   try {
     result = service.startsWith('NIN_VALIDATION_')
-      ? await ktechService.submitNinValidation(nin!, validationType, transaction.reference)
+      ? await ktechValidationService.submitNinValidation(nin!, validationType, transaction.reference)
       : service === 'NIN_PERSONALIZATION'
         ? await ktechPersonalizationService.submitPersonalization(trackingId!, transaction.reference)
-        : await ktechService.submitIpeClearance(trackingId!, transaction.reference);
+        : await ktechIpeService.submitIpeClearance(trackingId!, transaction.reference);
   } catch (error) {
     result = { ok: false, message: error instanceof Error ? error.message : 'K-Tech dispatch failed.', raw: null };
   }
@@ -1760,7 +1806,7 @@ export async function manuallyDispatchPendingTinToKtech(transactionId: string) {
   }
 
   try { ktechService.assertConfigured(); }
-  catch { return { ok: false as const, message: 'K-Tech is not configured. Check the KTECH_API_KEY setting.' }; }
+  catch { return { ok: false as const, message: 'K-Tech is not configured. Check KTECH_ASYNC_API_KEY.' }; }
 
   const claimed = await prisma.transaction.updateMany({
     where: { id: transaction.id, status: TransactionStatus.PENDING, provider: null, providerRef: null },
@@ -1794,4 +1840,61 @@ export async function manuallyDispatchPendingTinToKtech(transactionId: string) {
     }
   });
   return { ok: true as const, providerReference: result.reference, reference: transaction.reference };
+}
+
+export async function manuallyDispatchPendingCacToKtech(transactionId: string) {
+  const transaction = await prisma.transaction.findUnique({ where: { id: transactionId } });
+  if (!transaction || transaction.type !== TransactionType.CAC_SERVICE_REQUEST || transaction.status !== TransactionStatus.PENDING) {
+    return { ok: false as const, message: 'Pending CAC request not found.' };
+  }
+  const metadata = transaction.metadata as Record<string, unknown> | null;
+  if (transaction.provider || transaction.providerRef || metadata?.ticket_id) {
+    return { ok: false as const, message: 'This CAC request has already been dispatched.' };
+  }
+  const pii = decryptCacPII(transaction);
+  const cacType = typeof metadata?.cac_type === 'string' ? metadata.cac_type : undefined;
+  if (!pii || !cacType || !pii.proposed_name_1) return { ok: false as const, message: 'CAC request details are unavailable.' };
+  try { ktechService.assertConfigured(); }
+  catch { return { ok: false as const, message: 'K-Tech is not configured. Check KTECH_ASYNC_API_KEY.' }; }
+
+  const claimed = await prisma.transaction.updateMany({
+    where: { id: transaction.id, status: TransactionStatus.PENDING, provider: null, providerRef: null },
+    data: { provider: 'ktech_dispatching' }
+  });
+  if (claimed.count !== 1) return { ok: false as const, message: 'Another admin has already picked up this request.' };
+
+  const result = await ktechService.submitIdentityRequest('/identity/cac', {
+    type: cacType,
+    proposed_name_1: pii.proposed_name_1,
+    ...(pii.proposed_name_2 ? { proposed_name_2: pii.proposed_name_2 } : {}),
+    details: {
+      business_nature: pii.business_nature,
+      business_address: pii.business_address,
+      proprietor_full_name: pii.proprietor_full_name,
+      proprietor_phone: pii.proprietor_phone,
+      proprietor_email: pii.proprietor_email,
+      proprietor_residential_address: pii.proprietor_residential_address,
+      proprietor_date_of_birth: pii.proprietor_date_of_birth,
+      proprietor_gender: pii.proprietor_gender,
+      proprietor_nin: pii.proprietor_nin,
+      supporting_documents: pii.supporting_documents
+    }
+  }, transaction.reference);
+  if (!result.ok || !result.ticketId) {
+    await prisma.transaction.updateMany({
+      where: { id: transaction.id, provider: 'ktech_dispatching', status: TransactionStatus.PENDING },
+      data: { provider: null }
+    });
+    return { ok: false as const, message: result.message };
+  }
+  await prisma.transaction.update({
+    where: { id: transaction.id },
+    data: {
+      provider: 'ktech', providerRef: result.ticketId,
+      metadata: { ...metadata, ticket_id: result.ticketId, provider_reference: result.ticketId,
+        pii: mergeSealedPII(metadata?.pii, { submit_raw: result.raw }) } as Prisma.InputJsonValue
+    }
+  });
+  void emailTicketSubmitted(transaction.id);
+  return { ok: true as const, reference: transaction.reference, providerReference: result.ticketId };
 }

@@ -87,12 +87,13 @@ const EnvSchema = z.object({
   // read fresh on every request - see ktech.service.ts). The base URL below
   // points to K-Tech's current production API.
   KTECH_BASE_URL: z.string().url().default('https://k-tech.com.ng/api/v1'),
-  // Optional dedicated partner accounts. Each service family falls back to
-  // KTECH_API_KEY so existing deployments continue to work during migration.
+  // Dedicated K-Tech partner accounts. Keep keys isolated by service family.
   KTECH_API_KEY: z.string().optional(),
   KTECH_NIN_API_KEY: z.string().optional(),
   KTECH_BVN_API_KEY: z.string().optional(),
   KTECH_ASYNC_API_KEY: z.string().optional(),
+  KTECH_IPE_API_KEY: z.string().optional(),
+  KTECH_VALIDATION_API_KEY: z.string().optional(),
   KTECH_PERSONALIZATION_API_KEY: z.string().optional(),
   KTECH_VTU_API_KEY: z.string().optional(),
   HUBBU_BASE_URL: z.string().url().default('https://hubbu.com.ng/api/v1'),
