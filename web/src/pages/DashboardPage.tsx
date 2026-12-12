@@ -174,7 +174,7 @@ export default function DashboardPage() {
               lib/services.ts) - the +2 here keeps every tile that was
               visible before this change still visible, just shifted down
               by the two new ones pinned at the front. */}
-          {SERVICES.slice(0, 19).map((service) => (
+          {SERVICES.slice(0, 20).map((service) => (
             <ServiceTile key={service.route} {...service} />
           ))}
         </div>

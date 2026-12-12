@@ -64,6 +64,7 @@ export const SERVICES: ServiceItem[] = [
     tint: 'bronze',
     implemented: true,
   },
+  { label: 'JAMB Services', description: 'Submit and track JAMB requests.', icon: GraduationCap, route: '/jamb-services', tint: 'ember', implemented: true },
   { label: 'NIN_Phone Verification', description: 'Verify NIN and phone details.', icon: IdCard, route: '/nin', tint: 'gold', implemented: true },
   { label: 'Phone Multiple', description: 'Check multiple phone numbers.', icon: Smartphone, route: '/phone', tint: 'bronze', implemented: true },
   { label: 'CAC Services', description: 'Business registration and lookup.', icon: Briefcase, route: '/cac', tint: 'success', implemented: true },
@@ -132,14 +133,6 @@ export const SERVICES: ServiceItem[] = [
     icon: GraduationCap,
     route: '/result-checkers',
     tint: 'bronze',
-    implemented: true,
-  },
-  {
-    label: 'JAMB Services',
-    description: 'JAMB PIN and related services.',
-    icon: ClipboardList,
-    route: '/jamb-services',
-    tint: 'ember',
     implemented: true,
   },
   {
