@@ -93,16 +93,40 @@ verificationRoutes.get('/jamb/prices', async (_req, res) => {
 
 verificationRoutes.post('/jamb', async (req, res) => {
   const body = z.object({
-    service: z.enum(['cbt_practice_software', 'original_result', 'admission_letter', 'exam_slip', 'result_slip']),
-    registration_number: z.string().trim().min(5).max(40),
-    candidate_full_name: z.string().trim().min(2).max(160),
-    exam_year: z.number().int().min(1990).max(new Date().getFullYear() + 2),
+    service: z.enum([
+      'cbt_practice_software', 'original_result', 'admission_letter', 'exam_slip', 'result_slip',
+      'admission_status', 'reprint_registration_slip', 'reprint_change_of_course_slip',
+      'reprint_original_result_slip', 'caps_score_screenshot', 'retrieve_jamb_email',
+      'check_olevel_upload', 'reprint_indemnity_form', 'check_transfer_approval'
+    ]),
+    registration_number: z.string().trim().min(5).max(40).optional(),
+    candidate_full_name: z.string().trim().min(2).max(160).optional(),
+    exam_year: z.number().int().min(1990).max(new Date().getFullYear() + 2).optional(),
+    email: z.string().trim().email().optional(),
+    phone_number: z.string().trim().min(10).max(15).optional(),
+    organization_name: z.string().trim().min(2).max(200).optional(),
+    approximate_staff: z.string().trim().min(1).max(40).optional(),
+    approximate_trainees: z.string().trim().min(1).max(40).optional(),
+    whatsapp_number: z.string().trim().min(10).max(15).optional(),
     ...pinField
+  }).superRefine((value, ctx) => {
+    const cbt = value.service === 'cbt_practice_software';
+    const required = cbt
+      ? ['email', 'phone_number', 'organization_name', 'approximate_staff', 'approximate_trainees', 'whatsapp_number'] as const
+      : ['registration_number', 'candidate_full_name', 'exam_year'] as const;
+    for (const key of required) {
+      if (!value[key]) ctx.addIssue({ code: 'custom', path: [key], message: 'This field is required.' });
+    }
   }).parse(req.body);
   await requirePinConfirmation(req.user!.id, body.pin);
+  const fields = body.service === 'cbt_practice_software'
+    ? {
+        email: body.email!, phone_number: body.phone_number!, organization_name: body.organization_name!,
+        approximate_staff: body.approximate_staff!, approximate_trainees: body.approximate_trainees!, whatsapp_number: body.whatsapp_number!
+      }
+    : { registration_number: body.registration_number!, candidate_full_name: body.candidate_full_name!, exam_year: body.exam_year! };
   const result = await submitJambRequest({
-    userId: req.user!.id, service: body.service, registrationNumber: body.registration_number,
-    candidateFullName: body.candidate_full_name, examYear: body.exam_year, idempotencyKey: idempotencyKeyFrom(req)
+    userId: req.user!.id, service: body.service, fields, idempotencyKey: idempotencyKeyFrom(req)
   });
   res.json({ status: true, data: { reference: result.reference, ticket_id: result.ticketId, balance_after: result.balanceAfter } });
 });

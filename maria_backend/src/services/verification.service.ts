@@ -71,7 +71,16 @@ const SERVICE_KEYS = [
   'JAMB_ORIGINAL_RESULT',
   'JAMB_ADMISSION_LETTER',
   'JAMB_EXAM_SLIP',
-  'JAMB_RESULT_SLIP'
+  'JAMB_RESULT_SLIP',
+  'JAMB_ADMISSION_STATUS',
+  'JAMB_REPRINT_REGISTRATION_SLIP',
+  'JAMB_REPRINT_CHANGE_OF_COURSE_SLIP',
+  'JAMB_REPRINT_ORIGINAL_RESULT_SLIP',
+  'JAMB_CAPS_SCORE_SCREENSHOT',
+  'JAMB_RETRIEVE_EMAIL',
+  'JAMB_OLEVEL_UPLOAD_CHECK',
+  'JAMB_REPRINT_INDEMNITY_FORM',
+  'JAMB_TRANSFER_APPROVAL_CHECK'
 ] as const;
 
 export type VerificationServiceKey = (typeof SERVICE_KEYS)[number];
@@ -134,7 +143,16 @@ const DEFAULTS: Record<VerificationServiceKey, { label: string; price: number }>
   JAMB_ORIGINAL_RESULT: { label: 'JAMB Original Result', price: 2250 },
   JAMB_ADMISSION_LETTER: { label: 'JAMB Admission Letter', price: 2000 },
   JAMB_EXAM_SLIP: { label: 'JAMB Exam Slip', price: 500 },
-  JAMB_RESULT_SLIP: { label: 'JAMB Result Slip', price: 800 }
+  JAMB_RESULT_SLIP: { label: 'JAMB Result Slip', price: 800 },
+  JAMB_ADMISSION_STATUS: { label: 'JAMB Admission Status', price: 700 },
+  JAMB_REPRINT_REGISTRATION_SLIP: { label: 'JAMB Reprint Registration Slip', price: 700 },
+  JAMB_REPRINT_CHANGE_OF_COURSE_SLIP: { label: 'JAMB Reprint Change of Course Slip', price: 700 },
+  JAMB_REPRINT_ORIGINAL_RESULT_SLIP: { label: 'JAMB Reprint Original Result Slip', price: 1000 },
+  JAMB_CAPS_SCORE_SCREENSHOT: { label: 'JAMB CAPS Score Screenshot', price: 1000 },
+  JAMB_RETRIEVE_EMAIL: { label: 'Retrieve JAMB Email', price: 1000 },
+  JAMB_OLEVEL_UPLOAD_CHECK: { label: "Check JAMB O'Level Upload", price: 700 },
+  JAMB_REPRINT_INDEMNITY_FORM: { label: 'JAMB Reprint Indemnity Form', price: 1000 },
+  JAMB_TRANSFER_APPROVAL_CHECK: { label: 'Check JAMB Transfer Approval', price: 1000 }
 };
 
 // Maps the validation_type string Techhub's API (and our own zod enum in
@@ -1370,9 +1388,24 @@ export const JAMB_SERVICES = {
   original_result: { key: 'JAMB_ORIGINAL_RESULT', title: 'JAMB Original Result', apiService: 'original_result' },
   admission_letter: { key: 'JAMB_ADMISSION_LETTER', title: 'JAMB Admission Letter', apiService: 'admission_letter' },
   exam_slip: { key: 'JAMB_EXAM_SLIP', title: 'JAMB Exam Slip', apiService: 'exam_slip' },
-  result_slip: { key: 'JAMB_RESULT_SLIP', title: 'JAMB Result Slip', apiService: 'result_slip' }
+  result_slip: { key: 'JAMB_RESULT_SLIP', title: 'JAMB Result Slip', apiService: 'result_slip' },
+  admission_status: { key: 'JAMB_ADMISSION_STATUS', title: 'JAMB Admission Status', apiService: 'admission_status' },
+  reprint_registration_slip: { key: 'JAMB_REPRINT_REGISTRATION_SLIP', title: 'JAMB Reprint Registration Slip', apiService: 'reprint_registration_slip' },
+  reprint_change_of_course_slip: { key: 'JAMB_REPRINT_CHANGE_OF_COURSE_SLIP', title: 'JAMB Reprint Change of Course Slip', apiService: 'reprint_change_of_course_slip' },
+  reprint_original_result_slip: { key: 'JAMB_REPRINT_ORIGINAL_RESULT_SLIP', title: 'JAMB Reprint Original Result Slip', apiService: 'reprint_original_result_slip' },
+  caps_score_screenshot: { key: 'JAMB_CAPS_SCORE_SCREENSHOT', title: 'JAMB CAPS Score Screenshot', apiService: 'caps_score_screenshot' },
+  retrieve_jamb_email: { key: 'JAMB_RETRIEVE_EMAIL', title: 'Retrieve JAMB Email', apiService: 'retrieve_jamb_email' },
+  check_olevel_upload: { key: 'JAMB_OLEVEL_UPLOAD_CHECK', title: "Check O'Level Upload", apiService: 'check_olevel_upload' },
+  reprint_indemnity_form: { key: 'JAMB_REPRINT_INDEMNITY_FORM', title: 'JAMB Reprint Indemnity Form', apiService: 'reprint_indemnity_form' },
+  check_transfer_approval: { key: 'JAMB_TRANSFER_APPROVAL_CHECK', title: 'Check JAMB Transfer Approval', apiService: 'check_transfer_approval' }
 } as const;
 export type JambServiceType = keyof typeof JAMB_SERVICES;
+
+export type JambRequestFields = {
+  registration_number?: string; candidate_full_name?: string; exam_year?: number;
+  email?: string; phone_number?: string; organization_name?: string;
+  approximate_staff?: string; approximate_trainees?: string; whatsapp_number?: string;
+};
 
 export async function listJambPrices() {
   return Promise.all(Object.entries(JAMB_SERVICES).map(async ([type, item]) => {
@@ -1381,17 +1414,14 @@ export async function listJambPrices() {
   }));
 }
 
-export function submitJambRequest(params: { userId: string; service: JambServiceType; registrationNumber: string; candidateFullName: string; examYear: number; idempotencyKey?: string }) {
+export function submitJambRequest(params: { userId: string; service: JambServiceType; fields: JambRequestFields; idempotencyKey?: string }) {
   const item = JAMB_SERVICES[params.service];
   return submitAsyncService({
     userId: params.userId, service: item.key, provider: 'ktech', description: item.title,
     operational: { jamb_service: params.service, provider: 'ktech' },
-    pii: { registration_number: params.registrationNumber, candidate_full_name: params.candidateFullName, exam_year: params.examYear },
+    pii: params.fields,
     idempotencyKey: params.idempotencyKey,
-    call: (reference) => ktechService.submitIdentityRequest('/identity/jamb', {
-      service: item.apiService, registration_number: params.registrationNumber,
-      candidate_full_name: params.candidateFullName, exam_year: params.examYear
-    }, reference)
+    call: (reference) => ktechService.submitIdentityRequest('/identity/jamb', { service: item.apiService, ...params.fields }, reference)
   });
 }
 
