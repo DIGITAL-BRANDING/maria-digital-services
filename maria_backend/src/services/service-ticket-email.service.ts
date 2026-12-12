@@ -1,7 +1,7 @@
 import { Prisma, TransactionStatus, TransactionType } from '@prisma/client';
 import { prisma } from '../lib/prisma.js';
 import { koboToNaira } from '../lib/money.js';
-import { sendTicketSubmittedEmails, sendTicketProcessingEmail, sendTicketCompletedEmails } from '../lib/email.js';
+import { sendAsyncDispatchAttentionEmail, sendTicketSubmittedEmails, sendTicketProcessingEmail, sendTicketCompletedEmails } from '../lib/email.js';
 import { openPII } from '../lib/pii.js';
 
 export const EMAIL_TICKET_TYPES = new Set<TransactionType>([
@@ -51,6 +51,27 @@ export async function emailTicketSubmitted(transactionId: string) {
     });
   } catch (error) {
     console.error('[email] Could not send ticket-submitted emails', { transactionId, error });
+  }
+}
+
+export async function emailAsyncDispatchAttention(transactionId: string, reason: string) {
+  try {
+    const transaction = await prisma.transaction.findUnique({
+      where: { id: transactionId },
+      include: { user: { select: { email: true, fullName: true } } }
+    });
+    if (!transaction || transaction.type !== TransactionType.IDENTITY_SERVICE_REQUEST || transaction.status !== TransactionStatus.PENDING) return;
+    const metadata = transaction.metadata as Record<string, unknown> | null;
+    const service = serviceLabel(metadata?.service, transaction.description);
+    const failure = (metadata?.provider_submit_failure && typeof metadata.provider_submit_failure === 'object'
+      ? metadata.provider_submit_failure : {}) as Record<string, unknown>;
+    const insufficientBalance = failure.insufficient_balance === true;
+    await sendAsyncDispatchAttentionEmail({
+      service, name: transaction.user.fullName, email: transaction.user.email, reference: transaction.reference,
+      reason, provider: failure.provider === 'techhub' ? 'Techhub' : 'K-Tech', insufficientBalance
+    });
+  } catch (error) {
+    console.error('[email] Could not send async manual-dispatch alert', { transactionId, error });
   }
 }
 

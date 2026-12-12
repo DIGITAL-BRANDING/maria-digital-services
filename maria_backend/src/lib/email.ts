@@ -246,6 +246,27 @@ export async function sendTicketSubmittedEmails(params: { to: string; name: stri
   return { userSent: userMail.sent, adminSent: adminMail.sent };
 }
 
+export async function sendAsyncDispatchAttentionEmail(params: {
+  service: string; name: string; email: string; reference: string; reason: string; provider: string; insufficientBalance: boolean;
+}) {
+  const adminTo = env.ADMIN_NOTIFICATION_EMAIL || env.ALERT_EMAIL;
+  if (!adminTo) {
+    console.warn('[email] ADMIN_NOTIFICATION_EMAIL and ALERT_EMAIL are not set; async dispatch alert was not sent');
+    return { sent: false };
+  }
+  const safe = {
+    service: escapeHtml(params.service), name: escapeHtml(params.name), email: escapeHtml(params.email),
+    reference: escapeHtml(params.reference), reason: escapeHtml(params.reason.slice(0, 700)), provider: escapeHtml(params.provider)
+  };
+  const subject = params.insufficientBalance
+    ? `${params.provider} balance is insufficient: ${params.service} needs dispatch`
+    : `Async request needs manual provider dispatch: ${params.service}`;
+  const text = `An async request was not accepted by ${params.provider} and is waiting in Manual Provider Dispatch. Service: ${params.service}. Customer: ${params.name} (${params.email}). Reference: ${params.reference}. Provider reason: ${params.reason}. ${params.insufficientBalance ? `The provider reported insufficient balance. Fund the ${params.provider} partner wallet before dispatching.` : 'Review the provider reason, then dispatch from the admin dashboard when ready.'}\n\nManual Provider Dispatch: https://mariadigital.com/admin/manual-provider-dispatch`;
+  const html = `<div style="font:16px Arial,sans-serif;max-width:640px;margin:auto;color:#172554"><h2>${params.insufficientBalance ? 'Provider balance needs funding' : 'Async request needs manual dispatch'}</h2><p>The provider did not accept this async request. It is waiting in the admin Manual Provider Dispatch queue.</p><p>Service: <b>${safe.service}</b><br>Provider: <b>${safe.provider}</b><br>Customer: ${safe.name} (${safe.email})<br>Reference: <b>${safe.reference}</b></p><p>Provider reason: <b>${safe.reason}</b></p><p>${params.insufficientBalance ? `Fund the ${safe.provider} partner wallet before dispatching this request.` : 'Review the provider reason, then dispatch the request from the admin dashboard.'}</p><p><a href="https://mariadigital.com/admin/manual-provider-dispatch">Open Manual Provider Dispatch</a></p></div>`;
+  const result = await sendPlatformEmail({ to: adminTo, subject, text, html });
+  return { sent: result.sent };
+}
+
 export function sendTicketProcessingEmail(params: { to: string; name: string; service: string; reference: string }) {
   const safe = { name: escapeHtml(params.name), service: escapeHtml(params.service), reference: escapeHtml(params.reference) };
   return sendPlatformEmail({

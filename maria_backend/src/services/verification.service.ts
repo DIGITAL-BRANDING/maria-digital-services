@@ -6,7 +6,7 @@ import { prisma } from '../lib/prisma.js';
 import { ApiError } from '../middleware/error.js';
 import { debitWallet, refundWallet } from './wallet.service.js';
 import { notifyUser } from './notification.service.js';
-import { emailTicketSubmitted } from './service-ticket-email.service.js';
+import { emailAsyncDispatchAttention, emailTicketSubmitted } from './service-ticket-email.service.js';
 import { emailTicketCompleted } from './service-ticket-email.service.js';
 import { recordProviderDebit, recordProviderRefundCredit } from './provider-ledger.service.js';
 import { providerSignalsRefund } from '../lib/provider-refund.js';
@@ -65,6 +65,7 @@ const SERVICE_KEYS = [
   'NIN_VALIDATION_PHOTO_ERROR',
   'NIN_VALIDATION_VNIN',
   'NIN_PERSONALIZATION',
+  'BVN_RETRIEVAL',
   'BVN_RETRIEVAL',
   'IPE_CLEARANCE',
   'JAMB_CBT_PRACTICE',
@@ -787,15 +788,52 @@ async function submitAsyncService(params: {
     // already refunded) - fall through and retry the submission below.
   }
 
-  const result = await params.call(debit.reference);
+  let result: TechhubAsyncSubmitResult;
+  try {
+    result = await params.call(debit.reference);
+  } catch (error) {
+    result = { ok: false, message: error instanceof Error ? error.message : 'Provider submit failed.', raw: null };
+  }
 
   if (!result.ok || !result.ticketId) {
+    const failureText = (result.message || 'Provider did not accept the request.').slice(0, 700);
+    const failureEvidence = `${failureText} ${JSON.stringify(result.raw ?? {})}`;
+    const insufficientBalance = /insufficient.{0,30}balance|balance.{0,30}insufficient|low.{0,20}balance|wallet.{0,30}(empty|low|insufficient)/i.test(failureEvidence);
+    const manualTicketId = `MANUAL-${debit.reference}`;
+    const existingMetadata = debit.transaction.metadata as Record<string, unknown> | null;
+    const failedAt = new Date().toISOString();
     await prisma.transaction.update({
       where: { id: debit.transaction.id },
-      data: { status: TransactionStatus.FAILED, provider: params.provider }
+      data: {
+        provider: null,
+        providerRef: manualTicketId,
+        metadata: {
+          service: params.service,
+          ...params.operational,
+          unit_price: price.unitPrice,
+          ticket_id: manualTicketId,
+          manual_ticket_id: manualTicketId,
+          manual_dispatch_required: true,
+          provider_submit_failure: {
+            provider: params.provider,
+            failed_at: failedAt,
+            reason: failureText,
+            insufficient_balance: insufficientBalance
+          },
+          pii: mergeSealedPII(existingMetadata?.pii, { ...params.pii, submit_raw: result.raw ?? null })
+        } as Prisma.InputJsonValue
+      }
     });
-    await refundWallet({ transactionId: debit.transaction.id, userId: params.userId });
-    throw new ApiError(502, result.message, 'IDENTITY_PROVIDER_SUBMIT_FAILED');
+    await emailAsyncDispatchAttention(debit.transaction.id, failureText);
+    void notifyUser({
+      userId: params.userId,
+      type: 'SYSTEM',
+      title: `${params.description} is waiting for provider dispatch`,
+      body: 'Your request was received and remains pending while an admin retries it with the provider. Your wallet has not been refunded.',
+      data: { transactionId: debit.transaction.id, reference: debit.reference },
+      showAsPopup: true
+    }).catch((error) => console.error('[notifications] Could not notify user about queued async dispatch', error));
+    return { reference: debit.reference, ticketId: manualTicketId, balanceAfter: debit.balanceAfter };
   }
 
   const existingMetadata = debit.transaction.metadata as Record<string, unknown> | null;
@@ -836,10 +874,30 @@ async function checkAsyncServiceStatus(params: {
   call: (ticketId: string, provider: 'techhub' | 'ktech') => ReturnType<typeof techhubService.checkDelinking>;
 }): Promise<AsyncStatusResult> {
   const transaction = await prisma.transaction.findFirst({
-    where: { userId: params.userId, providerRef: params.ticketId, provider: { in: ['techhub', 'ktech'] } }
+    where: {
+      userId: params.userId,
+      OR: [
+        {
+          providerRef: params.ticketId,
+          OR: [
+            { provider: { in: ['techhub', 'ktech'] } },
+            { provider: null, metadata: { path: ['manual_dispatch_required'], equals: true } }
+          ]
+        },
+        { provider: { in: ['techhub', 'ktech'] }, metadata: { path: ['manual_ticket_id'], equals: params.ticketId } }
+      ]
+    }
   });
   if (!transaction) {
     throw new ApiError(404, 'Unknown ticket_id', 'TICKET_NOT_FOUND');
+  }
+
+  const ticketMetadata = transaction.metadata as Record<string, unknown> | null;
+  const ticketId = transaction.providerRef && transaction.providerRef !== params.ticketId
+    ? transaction.providerRef : params.ticketId;
+  if (transaction.status === TransactionStatus.PENDING && transaction.provider === null
+    && params.ticketId.startsWith('MANUAL-') && ticketMetadata?.manual_dispatch_required === true) {
+    return { ticketId, status: 'pending', response: null };
   }
 
   // REVERSED is a settled state too: it is exactly what a FAILED ticket becomes the
@@ -865,7 +923,7 @@ async function checkAsyncServiceStatus(params: {
     const metadata = transaction.metadata as Record<string, unknown> | null;
     const pii = openPII<{ response?: Record<string, unknown> | null }>(metadata?.pii);
     return {
-      ticketId: params.ticketId,
+      ticketId,
       status: transaction.status === TransactionStatus.SUCCESS ? 'success' : 'failed',
       response: pii?.response ?? null
     };
@@ -876,20 +934,20 @@ async function checkAsyncServiceStatus(params: {
   const provider = transaction.provider === 'ktech' || transaction.provider === 'ktech_dispatching' ? 'ktech' : 'techhub';
   // Manual requests at K-Tech receive a MANUAL-* tracking ticket; there is no
   // upstream provider ticket to poll. Their terminal result arrives by webhook.
-  if (provider === 'ktech' && params.ticketId.startsWith('MANUAL-')) {
-    return isClosed ? storedResult() : { ticketId: params.ticketId, status: 'pending', response: null };
+  if (provider === 'ktech' && ticketId.startsWith('MANUAL-')) {
+    return isClosed ? storedResult() : { ticketId, status: 'pending', response: null };
   }
 
   let result: Awaited<ReturnType<typeof params.call>>;
   try {
-    result = await params.call(params.ticketId, provider);
+    result = await params.call(ticketId, provider);
   } catch (error) {
     // The extra re-check of a failed IPE ticket is best-effort: it must never turn
     // a ticket we can already answer from our own DB into an error just because the
     // provider is unreachable right now. (For a genuinely pending ticket the error
     // still propagates exactly as before.)
     if (awaitingPossibleProviderRefund) {
-      console.warn('[async-status] could not re-check failed IPE ticket for a provider refund', params.ticketId, error);
+      console.warn('[async-status] could not re-check failed IPE ticket for a provider refund', ticketId, error);
       return storedResult();
     }
     throw error;
@@ -1655,13 +1713,16 @@ export async function listServiceTickets(userId: string, services: string | stri
     .map((transaction) => {
       const metadata = transaction.metadata as Record<string, unknown> | null;
       const pii = openPII<Record<string, unknown> & { tracking_id?: string; nin?: string; email?: string }>(metadata?.pii);
+      const manualDispatchRequired = metadata?.manual_dispatch_required === true;
       return {
         transaction_id: transaction.id,
         reference: transaction.reference,
         service: String(metadata?.service ?? ''),
         ticket_id: typeof metadata?.ticket_id === 'string' ? metadata.ticket_id : null,
         status: transaction.status.toLowerCase(),
-       message: findResponseValue(pii?.response, ['message', 'description', 'note', 'remarks'])?.slice(0, 500) || friendlyTicketMessage(transaction.status),
+       message: manualDispatchRequired
+         ? 'The provider did not accept the request yet. It is queued for admin dispatch.'
+         : findResponseValue(pii?.response, ['message', 'description', 'note', 'remarks'])?.slice(0, 500) || friendlyTicketMessage(transaction.status),
         amount: koboToNaira(transaction.amountKobo),
         tracking_id: typeof pii?.tracking_id === 'string' ? pii.tracking_id : null,
         nin: typeof pii?.nin === 'string' ? pii.nin : null,
@@ -1688,6 +1749,7 @@ export function decryptTransactionPII(metadata: unknown): Record<string, unknown
 }
 
 const MANUALLY_DISPATCHABLE_KTECH_SERVICES = new Set<string>([
+  'NIN_DELINKING',
   'NIN_VALIDATION_GENERAL',
   'NIN_VALIDATION_NO_RECORD',
   'NIN_VALIDATION_SIM',
@@ -1697,7 +1759,8 @@ const MANUALLY_DISPATCHABLE_KTECH_SERVICES = new Set<string>([
   'NIN_VALIDATION_PHOTO_ERROR',
   'NIN_VALIDATION_VNIN',
   'NIN_PERSONALIZATION',
-  'IPE_CLEARANCE'
+  'IPE_CLEARANCE',
+  ...Object.values(JAMB_SERVICES).map((entry) => entry.key)
 ]);
 
 /**
@@ -1711,7 +1774,10 @@ export async function manuallyDispatchPendingTicketToKtech(transactionId: string
   if (!transaction || transaction.type !== TransactionType.IDENTITY_SERVICE_REQUEST) {
     return { ok: false as const, message: 'This is not a supported identity ticket.' };
   }
-  if (transaction.status !== TransactionStatus.PENDING || transaction.provider !== null || transaction.providerRef !== null) {
+  const pendingMetadata = transaction.metadata as Record<string, unknown> | null;
+  const awaitingManualDispatch = pendingMetadata?.manual_dispatch_required === true
+    && Boolean(transaction.providerRef?.startsWith('MANUAL-'));
+  if (transaction.status !== TransactionStatus.PENDING || transaction.provider !== null || (transaction.providerRef !== null && !awaitingManualDispatch)) {
     return { ok: false as const, message: 'This request is no longer available for manual dispatch.' };
   }
 
@@ -1726,6 +1792,18 @@ export async function manuallyDispatchPendingTicketToKtech(transactionId: string
   const validationType = typeof metadata?.validation_type === 'string' ? metadata.validation_type : undefined;
   const nin = typeof pii.nin === 'string' ? pii.nin : undefined;
   const trackingId = typeof pii.tracking_id === 'string' ? pii.tracking_id : undefined;
+  const dispatchProvider = service === 'NIN_DELINKING' ? 'techhub' : 'ktech';
+  const jambFields = Object.fromEntries(
+    ['registration_number', 'candidate_full_name', 'exam_year', 'email', 'phone_number', 'organization_name', 'approximate_staff', 'approximate_trainees', 'whatsapp_number']
+      .filter((key) => pii[key] !== undefined)
+      .map((key) => [key, pii[key]])
+  );
+  if (service === 'NIN_DELINKING' && (!nin || typeof pii.email !== 'string' || !pii.email)) {
+    return { ok: false as const, message: 'The NIN delinking request is missing its NIN or email address.' };
+  }
+  if (service === 'BVN_RETRIEVAL' && (!pii.first_name || !pii.last_name || !pii.phone_number)) {
+    return { ok: false as const, message: 'The BVN retrieval request is missing a name or phone number.' };
+  }
   if (service.startsWith('NIN_VALIDATION_') && !nin) {
     return { ok: false as const, message: 'The NIN is missing from this request.' };
   }
@@ -1733,9 +1811,13 @@ export async function manuallyDispatchPendingTicketToKtech(transactionId: string
     return { ok: false as const, message: 'The tracking ID is missing from this request.' };
   }
 
+  const jambService = typeof metadata?.jamb_service === 'string'
+    ? JAMB_SERVICES[metadata.jamb_service as JambServiceType] : undefined;
   try {
-    (service === 'NIN_PERSONALIZATION' ? ktechPersonalizationService
-      : service === 'IPE_CLEARANCE' ? ktechIpeService : ktechValidationService).assertConfigured();
+    if (service !== 'NIN_DELINKING') {
+      (service === 'NIN_PERSONALIZATION' ? ktechPersonalizationService
+        : service === 'IPE_CLEARANCE' ? ktechIpeService : ktechService).assertConfigured();
+    }
   } catch {
     const keyName = service === 'NIN_PERSONALIZATION' ? 'KTECH_PERSONALIZATION_API_KEY'
       : service === 'IPE_CLEARANCE' ? 'KTECH_IPE_API_KEY' : 'KTECH_VALIDATION_API_KEY';
@@ -1743,14 +1825,22 @@ export async function manuallyDispatchPendingTicketToKtech(transactionId: string
   }
 
   const claimed = await prisma.transaction.updateMany({
-    where: { id: transaction.id, status: TransactionStatus.PENDING, provider: null, providerRef: null },
+    where: { id: transaction.id, status: TransactionStatus.PENDING, provider: null, providerRef: transaction.providerRef },
     data: { provider: 'ktech_dispatching' }
   });
   if (claimed.count !== 1) return { ok: false as const, message: 'Another admin has already picked up this request.' };
 
   let result: TechhubAsyncSubmitResult;
   try {
-    result = service.startsWith('NIN_VALIDATION_')
+    result = service === 'NIN_DELINKING'
+      ? await techhubService.submitDelinking(nin!, String(pii.email ?? ''))
+      : jambService
+        ? await ktechService.submitIdentityRequest('/identity/jamb', { service: jambService.apiService, ...jambFields }, transaction.reference)
+        : service === 'BVN_RETRIEVAL'
+          ? await ktechBvnService.submitBvnRetrieval({
+              first_name: String(pii.first_name), last_name: String(pii.last_name), phone_number: String(pii.phone_number)
+            }, transaction.reference)
+        : service.startsWith('NIN_VALIDATION_')
       ? await ktechValidationService.submitNinValidation(nin!, validationType, transaction.reference)
       : service === 'NIN_PERSONALIZATION'
         ? await ktechPersonalizationService.submitPersonalization(trackingId!, transaction.reference)
@@ -1761,21 +1851,28 @@ export async function manuallyDispatchPendingTicketToKtech(transactionId: string
 
   if (!result.ok || !result.ticketId) {
     const attempt = {
-      provider: 'ktech',
+      provider: dispatchProvider,
       attempted_at: new Date().toISOString(),
       error: result.message || 'K-Tech did not return a ticket ID.'
     };
+    const manualTicketId = `MANUAL-${transaction.reference}`;
+    const failureText = attempt.error.slice(0, 700);
+    const insufficientBalance = /insufficient.{0,30}balance|balance.{0,30}insufficient|low.{0,20}balance|wallet.{0,30}(empty|low|insufficient)/i.test(`${failureText} ${JSON.stringify(result.raw ?? {})}`);
     await prisma.transaction.updateMany({
       where: { id: transaction.id, provider: 'ktech_dispatching', status: TransactionStatus.PENDING },
       data: {
         provider: null,
-        metadata: { ...metadata, manual_provider_dispatch: attempt } as Prisma.InputJsonValue
+        providerRef: manualTicketId,
+        metadata: { ...metadata, ticket_id: manualTicketId, manual_dispatch_required: true,
+          provider_submit_failure: { provider: service === 'NIN_DELINKING' ? 'techhub' : 'ktech', failed_at: attempt.attempted_at, reason: failureText, insufficient_balance: insufficientBalance },
+          manual_provider_dispatch: attempt } as Prisma.InputJsonValue
       }
     });
     const completedByWebhook = await prisma.transaction.findUnique({ where: { id: transaction.id } });
     if (completedByWebhook?.provider === 'ktech' && completedByWebhook.providerRef) {
       return { ok: true as const, ticketId: completedByWebhook.providerRef, reference: transaction.reference };
     }
+    await emailAsyncDispatchAttention(transaction.id, failureText);
     return { ok: false as const, message: attempt.error };
   }
 
@@ -1784,12 +1881,14 @@ export async function manuallyDispatchPendingTicketToKtech(transactionId: string
   await prisma.transaction.updateMany({
     where: { id: transaction.id, provider: 'ktech_dispatching', status: TransactionStatus.PENDING },
     data: {
-      provider: 'ktech',
+      provider: dispatchProvider,
       providerRef: result.ticketId,
       metadata: {
         ...metadata,
-        provider: 'ktech',
+        provider: dispatchProvider,
         ticket_id: result.ticketId,
+        manual_dispatch_required: false,
+        provider_submit_failure: null,
         ...(providerReference ? { provider_reference: providerReference } : {}),
         manual_provider_dispatch: { provider: 'ktech', attempted_at: dispatchedAt, dispatched_at: dispatchedAt },
         pii: mergeSealedPII(metadata?.pii, { submit_raw: result.raw })
