@@ -8,6 +8,9 @@ import {
   PlusCircle,
   MessageCircle,
   Headset,
+  Battery,
+  BatteryCharging,
+  Activity,
 } from 'lucide-react';
 import AppShell from '../components/AppShell';
 import { useAuth } from '../lib/auth';
@@ -38,6 +41,28 @@ export default function DashboardPage() {
   const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [loadedTransactions, setLoadedTransactions] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [batteryPercent, setBatteryPercent] = useState<number | null>(null);
+
+  useEffect(() => {
+    let mounted = true;
+    let battery: (EventTarget & { level: number }) | undefined;
+    const update = () => {
+      if (mounted && battery) setBatteryPercent(Math.round(battery.level * 100));
+    };
+    const batteryApi = navigator as Navigator & { getBattery?: () => Promise<EventTarget & { level: number }> };
+    if (batteryApi.getBattery) {
+      void batteryApi.getBattery().then((result) => {
+        if (!mounted) return;
+        battery = result;
+        update();
+        battery.addEventListener('levelchange', update);
+      }).catch(() => setBatteryPercent(null));
+    }
+    return () => {
+      mounted = false;
+      battery?.removeEventListener('levelchange', update);
+    };
+  }, []);
 
   useEffect(() => {
     api.get<WalletBalance>('/wallet/balance').then(setWallet).catch(() => {});
@@ -63,7 +88,7 @@ export default function DashboardPage() {
   return (
     <AppShell>
       <h1 className="font-display text-2xl font-bold text-ink">
-        Hi, {user?.full_name?.split(' ')[0]}
+        Hi, {user?.full_name?.trim() || 'User'}
       </h1>
 
       {/* Balance card */}
@@ -99,6 +124,29 @@ export default function DashboardPage() {
           {wallet ? `₦${wallet.balance.toLocaleString()}` : '···'}
         </div>
         <p className="mt-1 font-body text-[11px] text-cream/55">Transaction fee: 2%</p>
+
+        <div className="mt-5 grid grid-cols-2 gap-3 sm:max-w-md">
+          <div className="flex items-center gap-3 rounded-xl border border-white/10 bg-white/[0.07] px-3 py-3">
+            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-emerald-400/15 text-emerald-300">
+              {batteryPercent !== null && batteryPercent <= 20 ? <BatteryCharging size={20} /> : <Battery size={20} />}
+            </span>
+            <span className="min-w-0">
+              <span className="block font-mono text-[10px] uppercase tracking-wider text-cream/55">Device battery</span>
+              <span className="mt-0.5 block font-display text-lg font-bold leading-tight text-cream">
+                {batteryPercent === null ? 'Unavailable' : `${batteryPercent}%`}
+              </span>
+            </span>
+          </div>
+          <div className="flex items-center gap-3 rounded-xl border border-white/10 bg-white/[0.07] px-3 py-3">
+            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-gold-400/15 text-gold-300">
+              <Activity size={20} />
+            </span>
+            <span className="min-w-0">
+              <span className="block font-mono text-[10px] uppercase tracking-wider text-cream/55">Active services</span>
+              <span className="mt-0.5 block font-display text-lg font-bold leading-tight text-cream">{SERVICES.filter((service) => service.implemented).length}</span>
+            </span>
+          </div>
+        </div>
 
         {wallet?.virtual_account_number ? (
           <div className="mt-5 flex items-center justify-between rounded-lg border border-ink-line bg-ink-soft px-4 py-3">
