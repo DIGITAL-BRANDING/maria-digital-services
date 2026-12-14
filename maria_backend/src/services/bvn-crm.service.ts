@@ -56,6 +56,11 @@ async function getOrCreatePricingRow() {
   }
 }
 
+/** Admin catalog initializer; unlike the purchase lookup, this includes inactive rows. */
+export async function ensureBvnCrmPricingRow() {
+  return getOrCreatePricingRow();
+}
+
 export async function getBvnCrmPrice() {
   const row = await getOrCreatePricingRow();
   if (!row.isActive) {

@@ -109,6 +109,11 @@ async function getOrCreatePricingRow() {
   }
 }
 
+/** Admin catalog initializer; unlike the purchase lookup, this includes inactive rows. */
+export async function ensureBirthAttestationPricingRow() {
+  return getOrCreatePricingRow();
+}
+
 export async function getBirthAttestationPrice() {
   const row = await getOrCreatePricingRow();
   if (!row.isActive) {

@@ -58,6 +58,11 @@ async function getOrCreatePricingRow() {
   }
 }
 
+/** Admin catalog initializer; unlike the purchase lookup, this includes inactive rows. */
+export async function ensureNewspaperPublicationPricingRow() {
+  return getOrCreatePricingRow();
+}
+
 export async function getNewspaperPublicationPrice() {
   const row = await getOrCreatePricingRow();
   if (!row.isActive) {
