@@ -22,7 +22,7 @@ async function getOrCreateBvnLicensePricingRow() {
   }
 }
 export async function ensureBvnLicensePricingRow() { return getOrCreateBvnLicensePricingRow(); }
-async function getBvnLicensePrice() {
+export async function getBvnLicensePrice() {
   const row = await getOrCreateBvnLicensePricingRow();
   if (!row.isActive) throw new ApiError(422, `${row.label} is currently unavailable`, 'SERVICE_INACTIVE');
   return koboToNaira(row.sellingPriceKobo ?? row.providerCostKobo);

@@ -452,6 +452,11 @@ function renderPage(params: {
   header h1 { font-size: 20px; margin: 0; }
   header a { color: var(--gold-dark); text-decoration: none; font-size: 14px; }
   .card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 20px 24px; margin-bottom: 20px; }
+  .service-finder { position: sticky; top: 8px; z-index: 20; display: flex; align-items: center; gap: 12px; background: #fff; border: 1px solid var(--border); border-radius: 12px; padding: 12px 16px; margin: 0 0 20px; box-shadow: 0 8px 22px rgba(26, 21, 8, .12); }
+  .service-finder label { margin: 0; white-space: nowrap; }
+  .service-finder input { flex: 1; min-width: 150px; }
+  .service-finder-count { color: var(--muted); font-size: 13px; white-space: nowrap; }
+  #service-prices-card { scroll-margin-top: 88px; }
   .card h2 { font-size: 16px; margin: 0 0 4px; }
   .card p.hint { color: var(--muted); font-size: 13px; margin: 0 0 16px; }
   label { display: block; font-size: 13px; font-weight: 600; margin-bottom: 4px; margin-top: 12px; }
@@ -483,6 +488,12 @@ function renderPage(params: {
     <a href="/admin/resources/DataPlanPricing">&larr; Back to admin panel</a>
   </header>
 
+  <div class="service-finder">
+    <label for="service-search">Find a service</label>
+    <input id="service-search" type="search" placeholder="Search by service code, name or provider…">
+    <span id="service-search-count" class="service-finder-count">${servicePrices.length} services</span>
+  </div>
+
   ${flashHtml}
 
   <div class="card wide">
@@ -494,11 +505,10 @@ function renderPage(params: {
     </form>
   </div>
 
-  <div class="card wide">
+  <div id="service-prices-card" class="card wide">
     <h2>Set exact service prices</h2>
     <p class="hint">Search by service code, name or provider. Entering a price automatically selects that service; checkboxes remain available for selecting several services. Leave an input blank on a checked row to use its provider cost.</p>
     <form method="POST" action="/admin/bulk-pricing/service-prices" onsubmit="return document.querySelectorAll('input[name=serviceIds]:checked').length > 0 || (alert('Select a service or enter a price.'), false);">
-      <label for="service-search">Search services</label><input id="service-search" type="search" placeholder="e.g. JAMB_ORIGINAL_RESULT, CAC_LLC, or BVN CRM">
       <p><label style="display:inline"><input type="checkbox" onclick="document.querySelectorAll('input[name=serviceIds]').forEach((item) => item.checked = this.checked)"> Select all listed services</label></p>
       <div class="row"><div><label for="shared-service-price">Apply one price to selected services (₦)</label><input id="shared-service-price" type="number" min="0" step="0.01" placeholder="Enter shared price"></div><div style="align-self:end"><button id="apply-shared-price" type="button">Apply to selected</button></div></div>
       <table class="price-table"><thead><tr><th>Select</th><th>Service code</th><th>Service</th><th>Provider &amp; cost</th><th>Selling price (₦)</th><th>Status</th></tr></thead><tbody>${serviceRows || '<tr><td colspan="6">No service prices found yet.</td></tr>'}</tbody></table>
@@ -635,9 +645,15 @@ function renderPage(params: {
   });
   document.getElementById('service-search')?.addEventListener('input', (event) => {
     const term = event.target.value.trim().toLowerCase();
-    document.querySelectorAll('.price-table tbody tr[data-service-search]').forEach((row) => {
+    const rows = [...document.querySelectorAll('#service-prices-card tbody tr[data-service-search]')];
+    let matches = 0;
+    rows.forEach((row) => {
       row.hidden = !row.dataset.serviceSearch.includes(term);
+      if (!row.hidden) matches++;
     });
+    const count = document.getElementById('service-search-count');
+    if (count) count.textContent = term ? matches + ' matching services' : rows.length + ' services';
+    if (term) window.setTimeout(() => document.getElementById('service-prices-card')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 120);
   });
 </script>
 </html>`;

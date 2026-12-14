@@ -6,7 +6,6 @@ import { PinConfirmDialog } from '../../components/PinConfirmDialog';
 import { PageHeader, FORM_SECTION_CLASSES, FORM_INPUT_CLASSES, FORM_LABEL_CLASSES, money } from '../../components/verification/shared';
 
 const ZONES = ['North Central', 'North East', 'North West', 'South East', 'South South', 'South West'] as const;
-const FLAT_PRICE = 10000; // Hardcoded server-side too (bvn-license-onboarding.service.ts) - not a ServicePricing row.
 
 type FormState = {
   agent_location: string;
@@ -44,6 +43,15 @@ export default function BvnLicensePage() {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
   const [result, setResult] = useState<{ reference: string; trackingId: string } | null>(null);
+  const [servicePrice, setServicePrice] = useState<number | null>(null);
+  const [priceLoading, setPriceLoading] = useState(true);
+
+  useEffect(() => {
+    api.get<{ status: boolean; data: { unitPrice: number } }>('/verification/bvn/license-onboarding/prices')
+      .then((response) => setServicePrice(Number(response.data.unitPrice)))
+      .catch((error) => setMessage(error instanceof ApiError ? error.message : 'Unable to load the current service price. Refresh and try again.'))
+      .finally(() => setPriceLoading(false));
+  }, []);
 
   function field<K extends keyof FormState>(key: K, value: FormState[K]) {
     setForm((prev) => ({ ...prev, [key]: value }));
@@ -84,6 +92,10 @@ export default function BvnLicensePage() {
         <section className={FORM_SECTION_CLASSES}>
           {!result ? (
             <form onSubmit={prepare} className="space-y-5">
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-gold-500/20 bg-gold-500/10 px-4 py-3">
+                <span className="font-body text-sm font-semibold text-gold-700">Service cost</span>
+                <span className="font-display text-lg font-bold text-gold-700">{priceLoading ? 'Loading…' : money(servicePrice ?? undefined)}</span>
+              </div>
               <div className="rounded-2xl border border-blue-100 bg-gradient-to-br from-blue-50 to-white p-4 sm:p-5">
                 <h3 className="mb-1 font-display text-base font-bold text-[#0b2f73]">1. Agent identity</h3>
                 <p className="mb-4 font-body text-xs text-[#0b2f73]/65">Enter the identity information exactly as it appears on the applicant’s records.</p>
@@ -183,9 +195,8 @@ export default function BvnLicensePage() {
                 I confirm the details above are accurate and the applicant has consented to this enrollment.
               </label>
 
-              <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                <span className="rounded-full bg-gold-500/15 px-4 py-2 text-center font-body text-sm font-bold text-gold-700">Service cost: {money(FLAT_PRICE)}</span>
-                <button disabled={busy || !consent} className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#0b2f73] px-6 py-3 font-display font-semibold text-white disabled:opacity-60 sm:w-auto">
+              <div className="flex justify-end">
+                <button disabled={busy || !consent || priceLoading || servicePrice === null} className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#0b2f73] px-6 py-3 font-display font-semibold text-white disabled:opacity-60 sm:w-auto">
                   {busy ? <Loader2 size={16} className="animate-spin" /> : 'Submit Enrollment'}
                 </button>
               </div>

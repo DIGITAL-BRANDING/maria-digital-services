@@ -150,18 +150,21 @@ export default function VerificationPage({ mode }: { mode: Mode }) {
   }, [mode]);
 
   useEffect(() => {
-    api
+    Promise.all([
+      api
       .get<{ data?: PriceRow[] } | PriceRow[]>('/verification/prices')
       .then((result) => {
         const rows = Array.isArray(result) ? result : (result.data ?? []);
-        setPrices(Object.fromEntries(rows.map((row) => [row.service, Number(row.unitPrice)])));
-      })
-      .catch(() => setMessage('Unable to load current prices. Please refresh and try again.'));
+        setPrices((current) => ({ ...current, ...Object.fromEntries(rows.map((row) => [row.service, Number(row.unitPrice)])) }));
+      }),
+      api.get<{ data: { unitPrice: number } }>('/verification/bvn/license-onboarding/prices')
+        .then((result) => setPrices((current) => ({ ...current, BVN_LICENSE_ONBOARDING: Number(result.data.unitPrice) }))),
+    ]).catch(() => setMessage('Unable to load current prices. Please refresh and try again.'));
   }, []);
 
   const selectedPrice = useMemo(() => {
     if (!selected) return undefined;
-    if (selected.id === 'license-onboarding') return 10000;
+    if (selected.id === 'license-onboarding') return prices.BVN_LICENSE_ONBOARDING;
     if (selected.id === 'validation') return prices[validationServiceKey(values.validation_type)];
     return prices[keyFor(selected, tier)];
   }, [selected, tier, prices, values.validation_type]);
@@ -354,7 +357,7 @@ export default function VerificationPage({ mode }: { mode: Mode }) {
               const Icon = item.icon;
               const from =
                 item.id === 'license-onboarding'
-                  ? 10000
+                  ? prices.BVN_LICENSE_ONBOARDING
                   : item.id === 'validation'
                   ? Math.min(...VALIDATION_TYPES.map((t) => prices[t.serviceKey] ?? Infinity))
                   : prices[keyFor(item, item.tiers?.[0] ?? 'premium')];
@@ -370,7 +373,7 @@ export default function VerificationPage({ mode }: { mode: Mode }) {
                   <span className="mt-3 font-body text-sm font-semibold text-white">{item.label}</span>
                   <span className="mt-1 font-body text-sm font-bold text-[#ffe9a3]">
                     {item.id === 'license-onboarding'
-                      ? money(10000)
+                      ? money(prices.BVN_LICENSE_ONBOARDING)
                       : item.id === 'modification'
                       ? 'From ₦5,000'
                       : item.id === 'validation'

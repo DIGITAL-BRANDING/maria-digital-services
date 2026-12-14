@@ -2,7 +2,7 @@ import { Router, type Request } from 'express';
 import { z } from 'zod';
 import { TransactionType } from '@prisma/client';
 import { requireAuth } from '../middleware/auth.js';
-import { GEO_POLITICAL_ZONES, submitBvnLicense, type BvnLicenseInput } from '../services/bvn-license-onboarding.service.js';
+import { GEO_POLITICAL_ZONES, getBvnLicensePrice, submitBvnLicense, type BvnLicenseInput } from '../services/bvn-license-onboarding.service.js';
 import { CAC_TYPES, listCacHistory, listCacPrices, submitCacRequest, type CacType, type CacApplicantDetails } from '../services/cac.service.js';
 import { listTinCertificateHistory, listTinCertificatePrices, submitTinCertificateRequest } from '../services/tin-certificate.service.js';
 import { pinField, requirePinConfirmation } from '../lib/require-pin.js';
@@ -89,6 +89,11 @@ verificationRoutes.get('/prices', async (_req, res) => {
 
 verificationRoutes.get('/jamb/prices', async (_req, res) => {
   res.json({ status: true, data: await listJambPrices() });
+});
+
+verificationRoutes.get('/bvn/license-onboarding/prices', async (_req, res) => {
+  res.set('Cache-Control', 'no-store');
+  res.json({ status: true, data: { service: 'BVN_LICENSE_ONBOARDING', unitPrice: await getBvnLicensePrice() } });
 });
 
 verificationRoutes.post('/jamb', async (req, res) => {
