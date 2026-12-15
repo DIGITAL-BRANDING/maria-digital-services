@@ -1758,6 +1758,7 @@ const MANUALLY_DISPATCHABLE_KTECH_SERVICES = new Set<string>([
   'NIN_VALIDATION_PHOTO_ERROR',
   'NIN_VALIDATION_VNIN',
   'NIN_PERSONALIZATION',
+  'BVN_RETRIEVAL',
   'IPE_CLEARANCE',
   ...Object.values(JAMB_SERVICES).map((entry) => entry.key)
 ]);
@@ -1814,12 +1815,14 @@ export async function manuallyDispatchPendingTicketToKtech(transactionId: string
     ? JAMB_SERVICES[metadata.jamb_service as JambServiceType] : undefined;
   try {
     if (service !== 'NIN_DELINKING') {
-      (service === 'NIN_PERSONALIZATION' ? ktechPersonalizationService
+      (service === 'BVN_RETRIEVAL' ? ktechBvnService
+        : service === 'NIN_PERSONALIZATION' ? ktechPersonalizationService
         : service === 'IPE_CLEARANCE' ? ktechIpeService : ktechService).assertConfigured();
     }
   } catch {
-    const keyName = service === 'NIN_PERSONALIZATION' ? 'KTECH_PERSONALIZATION_API_KEY'
-      : service === 'IPE_CLEARANCE' ? 'KTECH_IPE_API_KEY' : 'KTECH_VALIDATION_API_KEY';
+    const keyName = service === 'BVN_RETRIEVAL' ? 'KTECH_BVN_API_KEY'
+      : service === 'NIN_PERSONALIZATION' ? 'KTECH_PERSONALIZATION_API_KEY'
+        : service === 'IPE_CLEARANCE' ? 'KTECH_IPE_API_KEY' : 'KTECH_VALIDATION_API_KEY';
     return { ok: false as const, message: `K-Tech is not configured. Check ${keyName}.` };
   }
 
