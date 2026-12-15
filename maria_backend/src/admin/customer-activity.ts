@@ -21,6 +21,12 @@ const usageTypes = [
   TransactionType.BVN_CRM
 ] as const;
 
+const validationServiceKeys = [
+  'NIN_VALIDATION_GENERAL', 'NIN_VALIDATION_NO_RECORD', 'NIN_VALIDATION_SIM',
+  'NIN_VALIDATION_BANK', 'NIN_VALIDATION_UPDATE_RECORDS', 'NIN_VALIDATION_MODIFICATION',
+  'NIN_VALIDATION_PHOTO_ERROR', 'NIN_VALIDATION_VNIN'
+];
+
 const money = (kobo: bigint) => `₦${(Number(kobo) / 100).toLocaleString('en-NG', { minimumFractionDigits: 2 })}`;
 const esc = (value: unknown) => String(value ?? '').replace(/[&<>'"]/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' })[char] ?? char);
 
@@ -36,13 +42,19 @@ export function registerCustomerActivityRoutes(router: Router) {
     const since = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
     const serviceWhere = { type: { in: [...usageTypes] }, createdAt: { gte: since } };
     const successfulWhere = { ...serviceWhere, status: TransactionStatus.SUCCESS };
-    const [grouped, recent] = await Promise.all([
+    const asyncServiceWhere = { type: TransactionType.IDENTITY_SERVICE_REQUEST, createdAt: { gte: since } };
+    const [grouped, recent, totalIpe, validationCounts, totalBvnRetrieval, totalAsyncServices] = await Promise.all([
       prisma.transaction.groupBy({ by: ['userId'], where: successfulWhere, _count: { _all: true }, _sum: { amountKobo: true }, _max: { createdAt: true } }),
       prisma.transaction.findMany({
         where: serviceWhere, take: 100, orderBy: { createdAt: 'desc' },
         select: { id: true, type: true, status: true, amountKobo: true, description: true, createdAt: true, metadata: true, user: { select: { fullName: true, email: true } } }
-      })
+      }),
+      prisma.transaction.count({ where: { ...asyncServiceWhere, metadata: { path: ['service'], equals: 'IPE_CLEARANCE' } } }),
+      Promise.all(validationServiceKeys.map((service) => prisma.transaction.count({ where: { ...asyncServiceWhere, metadata: { path: ['service'], equals: service } } }))),
+      prisma.transaction.count({ where: { ...asyncServiceWhere, metadata: { path: ['service'], equals: 'BVN_RETRIEVAL' } } }),
+      prisma.transaction.count({ where: asyncServiceWhere })
     ]);
+    const totalValidation = validationCounts.reduce((sum, count) => sum + count, 0);
     const canViewFullIdentifiers = admin.role === 'SUPER_ADMIN';
     if (canViewFullIdentifiers && recent.length > 0) {
       await logAdminAction({
@@ -93,6 +105,6 @@ export function registerCustomerActivityRoutes(router: Router) {
         : '<small>Full IDs are restricted to Super Admins</small>';
       return `<tr><td><b>${esc(tx.user.fullName)}</b><br><small>${esc(tx.user.email)}</small></td><td>${esc(tx.description)}</td><td>${esc(tx.type.replaceAll('_', ' '))}</td><td>${identifiers}</td><td><b style="color:${statusColor[tx.status]}">${esc(tx.status)}</b></td><td>${money(tx.amountKobo)}</td><td>${tx.createdAt.toLocaleString()}</td></tr>`;
     }).join('');
-    res.type('html').send(`<!doctype html><html><head><meta charset="utf-8"><title>Customer Activity</title><style>body{font-family:Arial,sans-serif;background:#f5f6f8;color:#18212f;margin:0;padding:28px}a{color:#8b6c00}.top{display:flex;justify-content:space-between;align-items:center;gap:16px}.cards{display:flex;gap:14px;flex-wrap:wrap;margin:20px 0}.card{background:#fff;border-radius:10px;padding:18px;min-width:180px;box-shadow:0 1px 4px #0001}.value{font-size:25px;font-weight:bold;margin-top:7px}.table-wrap{overflow-x:auto}table{border-collapse:collapse;width:100%;min-width:950px;background:#fff;margin:12px 0 28px;box-shadow:0 1px 4px #0001}th,td{text-align:left;padding:12px;border-bottom:1px solid #eee;vertical-align:top}th{background:#d4af37;color:#111}small{color:#64748b}select,button{padding:9px;border-radius:6px;border:1px solid #ccc}button{background:#d4af37;font-weight:bold;cursor:pointer}</style></head><body><div class="top"><div><h1>Customer Activity</h1><p>All customer service requests, including instant purchases and services being processed. Rankings count successful services only.</p></div><a href="/admin">← Back to Admin Dashboard</a></div><form method="get"><label>Period <select name="days">${options}</select></label> <button type="submit">Apply</button></form><div class="cards"><div class="card">Customers with successful activity<div class="value">${grouped.length}</div></div><div class="card">Successful purchases<div class="value">${totalPurchases}</div></div><div class="card">Successful usage<div class="value">${money(totalKobo)}</div></div></div><h2>Top customers — reward candidates</h2><div class="table-wrap"><table><thead><tr><th>#</th><th>Customer</th><th>Purchases</th><th>Total usage</th><th>Last purchase</th></tr></thead><tbody>${rankings || '<tr><td colspan="5">No successful purchases in this period.</td></tr>'}</tbody></table></div><h2>Recent customer activities</h2><div class="table-wrap"><table><thead><tr><th>Customer</th><th>What they bought</th><th>Service</th><th>NIN / BVN / Tracking ID</th><th>Status</th><th>Amount</th><th>When</th></tr></thead><tbody>${activity || '<tr><td colspan="7">No service activity in this period.</td></tr>'}</tbody></table></div></body></html>`);
+    res.type('html').send(`<!doctype html><html><head><meta charset="utf-8"><title>Customer Activity</title><style>body{font-family:Arial,sans-serif;background:#f5f6f8;color:#18212f;margin:0;padding:28px}a{color:#8b6c00}.top{display:flex;justify-content:space-between;align-items:center;gap:16px}.cards{display:flex;gap:14px;flex-wrap:wrap;margin:20px 0}.card{background:#fff;border-radius:10px;padding:18px;min-width:180px;box-shadow:0 1px 4px #0001}.value{font-size:25px;font-weight:bold;margin-top:7px}.service-counts .card{border-top:3px solid #d4af37}.table-wrap{overflow-x:auto}table{border-collapse:collapse;width:100%;min-width:950px;background:#fff;margin:12px 0 28px;box-shadow:0 1px 4px #0001}th,td{text-align:left;padding:12px;border-bottom:1px solid #eee;vertical-align:top}th{background:#d4af37;color:#111}small{color:#64748b}select,button{padding:9px;border-radius:6px;border:1px solid #ccc}button{background:#d4af37;font-weight:bold;cursor:pointer}</style></head><body><div class="top"><div><h1>Customer Activity</h1><p>All customer service requests, including instant purchases and services being processed. Rankings count successful services only.</p></div><a href="/admin">← Back to Admin Dashboard</a></div><form method="get"><label>Period <select name="days">${options}</select></label> <button type="submit">Apply</button></form><div class="cards service-counts"><div class="card">Total IPE Requests<div class="value">${totalIpe}</div></div><div class="card">Total Validation<div class="value">${totalValidation}</div></div><div class="card">Total BVN Retrieval<div class="value">${totalBvnRetrieval}</div></div><div class="card">Total Async Services<div class="value">${totalAsyncServices}</div></div></div><div class="cards"><div class="card">Customers with successful activity<div class="value">${grouped.length}</div></div><div class="card">Successful purchases<div class="value">${totalPurchases}</div></div><div class="card">Successful usage<div class="value">${money(totalKobo)}</div></div></div><h2>Top customers — reward candidates</h2><div class="table-wrap"><table><thead><tr><th>#</th><th>Customer</th><th>Purchases</th><th>Total usage</th><th>Last purchase</th></tr></thead><tbody>${rankings || '<tr><td colspan="5">No successful purchases in this period.</td></tr>'}</tbody></table></div><h2>Recent customer activities</h2><div class="table-wrap"><table><thead><tr><th>Customer</th><th>What they bought</th><th>Service</th><th>NIN / BVN / Tracking ID</th><th>Status</th><th>Amount</th><th>When</th></tr></thead><tbody>${activity || '<tr><td colspan="7">No service activity in this period.</td></tr>'}</tbody></table></div></body></html>`);
   });
 }
