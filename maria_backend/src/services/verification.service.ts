@@ -872,21 +872,31 @@ async function checkAsyncServiceStatus(params: {
   ticketId: string;
   call: (ticketId: string, provider: 'techhub' | 'ktech') => ReturnType<typeof techhubService.checkDelinking>;
 }): Promise<AsyncStatusResult> {
-  const transaction = await prisma.transaction.findFirst({
+  // Keep the normal ticket lookup narrow and indexable. Combining this with
+  // the legacy metadata fallback in one OR makes Postgres consider a JSON
+  // scan across the whole transaction table for every status poll.
+  let transaction = await prisma.transaction.findFirst({
     where: {
       userId: params.userId,
+      providerRef: params.ticketId,
       OR: [
-        {
-          providerRef: params.ticketId,
-          OR: [
-            { provider: { in: ['techhub', 'ktech'] } },
-            { provider: null, metadata: { path: ['manual_dispatch_required'], equals: true } }
-          ]
-        },
-        { provider: { in: ['techhub', 'ktech'] }, metadata: { path: ['manual_ticket_id'], equals: params.ticketId } }
+        { provider: { in: ['techhub', 'ktech'] } },
+        { provider: null, metadata: { path: ['manual_dispatch_required'], equals: true } }
       ]
     }
   });
+  // Older tickets stored their user-facing ticket ID only inside metadata.
+  // This fallback runs only when the indexed providerRef lookup misses and is
+  // scoped to one user's transactions rather than being part of a table-wide OR.
+  if (!transaction) {
+    transaction = await prisma.transaction.findFirst({
+      where: {
+        userId: params.userId,
+        provider: { in: ['techhub', 'ktech'] },
+        metadata: { path: ['manual_ticket_id'], equals: params.ticketId }
+      }
+    });
+  }
   if (!transaction) {
     throw new ApiError(404, 'Unknown ticket_id', 'TICKET_NOT_FOUND');
   }

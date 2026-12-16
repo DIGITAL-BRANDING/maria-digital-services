@@ -318,6 +318,7 @@ model Transaction {
   reversals             Transaction[] @relation("TransactionReversal")
 
   @@index([userId, createdAt])
+  @@index([userId, providerRef])
   @@unique([userId, idempotencyKey])
   // Provider event IDs are idempotency keys. Together these prevent two
   // concurrent deliveries of the same KatPay bank-transfer event from
