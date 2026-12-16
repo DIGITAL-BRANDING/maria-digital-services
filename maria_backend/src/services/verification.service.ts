@@ -6,7 +6,7 @@ import { prisma } from '../lib/prisma.js';
 import { ApiError } from '../middleware/error.js';
 import { debitWallet, refundWallet } from './wallet.service.js';
 import { notifyUser } from './notification.service.js';
-import { emailAsyncDispatchAttention, emailTicketSubmitted } from './service-ticket-email.service.js';
+import { emailAsyncDispatchAttention, emailTicketSubmitted, emailTicketProviderUpdate } from './service-ticket-email.service.js';
 import { emailTicketCompleted } from './service-ticket-email.service.js';
 import { recordProviderDebit, recordProviderRefundCredit } from './provider-ledger.service.js';
 import { providerSignalsRefund } from '../lib/provider-refund.js';
@@ -1017,24 +1017,19 @@ function findFilePayload(value: unknown): { base64?: string; fileName?: string; 
 }
 
 async function deliverAsyncResult(transaction: Prisma.TransactionGetPayload<Record<string, never>>, response: Record<string, unknown> | null) {
-  if (!response) return null;
-  const message = findResponseValue(response, ['message', 'description', 'note', 'remarks']);
-  const url = findResponseValue(response, ['pdf_url', 'file_url', 'download_url', 'document_url', 'slip_url', 'certificate_url', 'certificate_pdf_url', 'result_url', 'report_url', 'url']);
+  const resultPayload = response ?? {};
+  const message = findResponseValue(resultPayload, ['message', 'description', 'note', 'remarks']);
+  const url = findResponseValue(resultPayload, ['pdf_url', 'file_url', 'download_url', 'document_url', 'slip_url', 'certificate_url', 'certificate_pdf_url', 'result_url', 'report_url', 'url']);
   // Do not treat an arbitrary `base64` field as the delivered document: identity
   // responses can include a photo in base64 alongside the actual PDF. Accept
   // explicit file/document fields from K-Tech and the other async providers.
-  let base64 = findResponseValue(response, [
+  let base64 = findResponseValue(resultPayload, [
     'pdf_base64', 'certificate_pdf_base64', 'attestation_pdf_base64',
     'publication_pdf_base64', 'submission_pdf_base64', 'file_base64',
     'document_base64', 'base64_data', 'file_data', 'result_pdf_base64', 'report_base64'
   ]);
-  const filePayload = findFilePayload(response);
+  const filePayload = findFilePayload(resultPayload);
   base64 ??= filePayload?.base64;
-  if (!url && !base64 && !message) {
-    // Logs key names only, never values, so the next provider response shape is visible.
-    console.info('[async-delivery] provider returned no result file', { reference: transaction.reference, keys: Object.keys(response).join(',') });
-    return null;
-  }
 
   const previous = await prisma.userDelivery.findFirst({ where: { userId: transaction.userId, reference: transaction.reference } });
   if (previous) return { id: previous.id, created: false };
@@ -1044,6 +1039,7 @@ async function deliverAsyncResult(transaction: Prisma.TransactionGetPayload<Reco
   const metadata = transaction.metadata as Record<string, unknown> | null;
   const service = String(metadata?.service ?? 'Identity service').replaceAll('_', ' ');
   const title = `${service} result`;
+  const resultMessage = message?.slice(0, 500) || 'Your request was completed successfully. The provider did not include an additional result message.';
   const description = message?.slice(0, 2000) || 'Your completed result is ready to download.';
   const fileName = filePayload?.fileName || findResponseValue(response, ['file_name', 'filename']) || `${transaction.reference}.pdf`;
   if (url) {
@@ -1051,7 +1047,6 @@ async function deliverAsyncResult(transaction: Prisma.TransactionGetPayload<Reco
     return { id: delivery.id, created: true };
   }
   if (!base64) {
-    const resultMessage = message?.slice(0, 500) || 'Your request was completed successfully.';
     const pdf = await renderUserDeliverySlip({ title, message: resultMessage, reference: transaction.reference, outcome: 'success' });
     const delivery = await createUserDelivery({
       userId: transaction.userId,
@@ -1076,9 +1071,14 @@ async function deliverAsyncResult(transaction: Prisma.TransactionGetPayload<Reco
 async function notifyAsyncResult(transaction: Prisma.TransactionGetPayload<Record<string, never>>, status: 'success' | 'failed', response: Record<string, unknown> | null, deliveryId?: string) {
   const providerMessage = response ? findResponseValue(response, ['message', 'description', 'note', 'remarks']) : undefined;
   const service = String((transaction.metadata as Record<string, unknown> | null)?.service ?? 'Request').replaceAll('_', ' ');
+  const guidance = status === 'failed' && service === 'NIN PERSONALIZATION'
+    && /tracking|not verified|could not be verified|ipe|clearance/i.test(providerMessage ?? '')
+    && !/submit it for ipe clearance/i.test(providerMessage ?? '')
+    ? ' This tracking ID may need IPE Clearance first. Submit it for IPE Clearance, then try Personalization again.'
+    : '';
   const body = status === 'success'
     ? [providerMessage?.slice(0, 400), deliveryId ? 'Your result is ready in My Deliveries.' : 'Your request was completed successfully.'].filter(Boolean).join(' ')
-    : providerMessage?.slice(0, 500) || 'Your request could not be completed. The wallet refund, if applicable, is shown in your transaction history.';
+    : `${providerMessage?.slice(0, 500) || 'Your request could not be completed.'}${guidance} Your wallet refund, if applicable, is shown in your transaction history.`;
   await notifyUser({
     userId: transaction.userId,
     type: 'SYSTEM',
@@ -1087,6 +1087,48 @@ async function notifyAsyncResult(transaction: Prisma.TransactionGetPayload<Recor
     data: { transactionId: transaction.id, reference: transaction.reference, ...(deliveryId ? { delivery_id: deliveryId } : {}) },
     showAsPopup: true
   });
+}
+
+/**
+ * K-Tech can send progress callbacks before a terminal result. Persist each
+ * distinct update so the user sees the same provider message in Recent
+ * Requests / Activity, and push it once without repeating webhook retries.
+ */
+async function recordAsyncProgressUpdate(
+  transaction: Prisma.TransactionGetPayload<Record<string, never>>,
+  result: AsyncOutcome
+) {
+  if (transaction.status !== TransactionStatus.PENDING) return;
+  const metadata = (transaction.metadata as Record<string, unknown> | null) ?? {};
+  const service = String(metadata.service ?? 'Identity service').replaceAll('_', ' ');
+  const provider = transaction.provider === 'ktech' || transaction.provider === 'ktech_dispatching' ? 'K-Tech' : 'the provider';
+  const providerMessage = findResponseValue(result.response ?? {}, ['message', 'description', 'note', 'remarks']);
+  const message = providerMessage?.slice(0, 500) || `Your ${service} request is being processed by ${provider}.`;
+  const fingerprint = createHash('sha256').update(`${result.status}\n${message}`).digest('hex');
+  const updates = Array.isArray(metadata.provider_updates) ? metadata.provider_updates : [];
+  if (metadata.provider_update_fingerprint === fingerprint || updates.some((item) => item && typeof item === 'object' && (item as Record<string, unknown>).fingerprint === fingerprint)) return;
+  const nextMetadata = {
+    ...metadata,
+    progress_notes: message,
+    provider_update_fingerprint: fingerprint,
+    provider_updates: [...updates, { provider, status: result.status, message, fingerprint, at: new Date().toISOString() }].slice(-20),
+    pii: mergeSealedPII(metadata.pii, { ...(result.response ? { response: result.response } : {}) })
+  } as Prisma.InputJsonValue;
+  const saved = await prisma.transaction.updateMany({
+    where: { id: transaction.id, status: TransactionStatus.PENDING, updatedAt: transaction.updatedAt },
+    data: { metadata: nextMetadata }
+  });
+  if (saved.count !== 1) return;
+
+  await notifyUser({
+    userId: transaction.userId,
+    type: 'SYSTEM',
+    title: `${service} update`,
+    body: message,
+    data: { transactionId: transaction.id, reference: transaction.reference, ticket_id: result.ticketId },
+    showAsPopup: true
+  });
+  void emailTicketProviderUpdate(transaction.id, message);
 }
 
 /**
@@ -1135,6 +1177,7 @@ async function settleAsyncTransaction(
     };
   }
   if (result.status === 'pending') {
+    await recordAsyncProgressUpdate(transaction, result);
     return { ticketId: result.ticketId, status: 'pending', response: null };
   }
 
@@ -1146,6 +1189,7 @@ async function settleAsyncTransaction(
         ...(transaction.provider === 'ktech_dispatching' ? { provider: 'ktech', providerRef: result.ticketId } : {}),
         metadata: {
           ...existingMetadata,
+          ...(findResponseValue(result.response ?? {}, ['message', 'description', 'note', 'remarks']) ? { progress_notes: findResponseValue(result.response ?? {}, ['message', 'description', 'note', 'remarks'])?.slice(0, 500) } : {}),
           ...(transaction.provider === 'ktech_dispatching' ? { ticket_id: result.ticketId } : {}),
           pii: mergeSealedPII(existingMetadata.pii, { response: result.response, check_raw: result.raw })
         } as Prisma.InputJsonValue
@@ -1200,6 +1244,7 @@ async function settleAsyncTransaction(
         ...(transaction.provider === 'ktech_dispatching' ? { provider: 'ktech', providerRef: result.ticketId } : {}),
       metadata: {
         ...existingMetadata,
+      ...(findResponseValue(result.response ?? {}, ['message', 'description', 'note', 'remarks']) ? { progress_notes: findResponseValue(result.response ?? {}, ['message', 'description', 'note', 'remarks'])?.slice(0, 500) } : {}),
           ...(transaction.provider === 'ktech_dispatching' ? { ticket_id: result.ticketId } : {}),
         pii: mergeSealedPII(existingMetadata.pii, { response: result.response, check_raw: result.raw })
       } as Prisma.InputJsonValue

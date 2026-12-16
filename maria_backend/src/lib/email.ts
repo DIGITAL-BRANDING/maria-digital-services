@@ -277,14 +277,27 @@ export function sendTicketProcessingEmail(params: { to: string; name: string; se
   });
 }
 
+export function sendTicketProviderUpdateEmail(params: { to: string; name: string; service: string; reference: string; message: string; provider: string }) {
+  const safe = {
+    name: escapeHtml(params.name), service: escapeHtml(params.service), reference: escapeHtml(params.reference),
+    message: escapeHtml(params.message.slice(0, 700)), provider: escapeHtml(params.provider)
+  };
+  return sendPlatformEmail({
+    to: params.to,
+    subject: `Update on your ${params.service} request`,
+    text: `Hello ${params.name}, ${params.provider} sent an update for your ${params.service} request (${params.reference}):\n\n${params.message}\n\nWe will notify you when the request is completed.`,
+    html: `<div style="font:16px Arial,sans-serif;max-width:600px;margin:auto;color:#172554"><h2>Request update</h2><p>Hello ${safe.name}, ${safe.provider} sent an update for your <b>${safe.service}</b> request.</p><p>Reference: <b>${safe.reference}</b></p><div style="white-space:pre-wrap;border:1px solid #dbe4f0;background:#f8fafc;border-radius:12px;padding:16px">${safe.message}</div><p>We will notify you when the request is completed.</p></div>`
+  });
+}
+
 export async function sendTicketCompletedEmails(params: { to: string; name: string; service: string; reference: string; provider: string; deliveryReady: boolean; message?: string }) {
   const safe = { name: escapeHtml(params.name), service: escapeHtml(params.service), reference: escapeHtml(params.reference), message: params.message ? escapeHtml(params.message) : '' };
   const deliveryText = params.deliveryReady ? 'Your result file is ready in My Deliveries.' : 'The request is complete. If a file is part of the result, it will appear in My Deliveries once available.';
   const userMail = await sendPlatformEmail({
     to: params.to,
     subject: `Your ${params.service} request is complete`,
-    text: `Hello ${params.name}, your ${params.service} request (${params.reference}) is complete.${params.message ? `\n\nK-Tech result: ${params.message}` : ''}\n\n${deliveryText}`,
-    html: `<div style="font:16px Arial,sans-serif;max-width:600px;margin:auto;color:#172554"><h2>Request completed</h2><p>Hello ${safe.name}, your <b>${safe.service}</b> request is complete.</p><p>Reference: <b>${safe.reference}</b></p>${safe.message ? `<div style="white-space:pre-wrap;border:1px solid #dbe4f0;background:#f8fafc;border-radius:12px;padding:16px"><b>K-Tech result</b><br>${safe.message}</div>` : ''}<p>${escapeHtml(deliveryText)}</p></div>`
+    text: `Hello ${params.name}, your ${params.service} request (${params.reference}) is complete.${params.message ? `\n\n${params.provider} result: ${params.message}` : ''}\n\n${deliveryText}`,
+    html: `<div style="font:16px Arial,sans-serif;max-width:600px;margin:auto;color:#172554"><h2>Request completed</h2><p>Hello ${safe.name}, your <b>${safe.service}</b> request is complete.</p><p>Reference: <b>${safe.reference}</b></p>${safe.message ? `<div style="white-space:pre-wrap;border:1px solid #dbe4f0;background:#f8fafc;border-radius:12px;padding:16px"><b>${escapeHtml(params.provider)} result</b><br>${safe.message}</div>` : ''}<p>${escapeHtml(deliveryText)}</p></div>`
   });
   const adminTo = env.ADMIN_NOTIFICATION_EMAIL || env.ALERT_EMAIL;
   const adminMail = adminTo ? await sendPlatformEmail({

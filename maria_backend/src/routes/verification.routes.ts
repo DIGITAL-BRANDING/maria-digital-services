@@ -298,7 +298,7 @@ verificationRoutes.get('/service-history', async (req, res) => {
       created_at: tx.createdAt.toISOString(), updated_at: tx.updatedAt.toISOString(),
       progress_notes: tx.progress_notes, ticket_id: tx.ticket_id, has_document: hasDocument,
       document_url: hasDocument ? `/transactions/${encodeURIComponent(tx.id)}/document` : null,
-      identity: null, failure_message: friendlyOutcomeMessage(status)
+      identity: null, failure_message: status === 'failed' && tx.progress_notes ? tx.progress_notes : friendlyOutcomeMessage(status)
     };
   });
   res.set('Cache-Control', 'no-store');

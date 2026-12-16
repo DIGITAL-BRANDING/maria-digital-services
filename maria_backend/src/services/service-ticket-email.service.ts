@@ -1,7 +1,7 @@
 import { Prisma, TransactionStatus, TransactionType } from '@prisma/client';
 import { prisma } from '../lib/prisma.js';
 import { koboToNaira } from '../lib/money.js';
-import { sendAsyncDispatchAttentionEmail, sendTicketSubmittedEmails, sendTicketProcessingEmail, sendTicketCompletedEmails } from '../lib/email.js';
+import { sendAsyncDispatchAttentionEmail, sendTicketSubmittedEmails, sendTicketProcessingEmail, sendTicketProviderUpdateEmail, sendTicketCompletedEmails } from '../lib/email.js';
 import { openPII } from '../lib/pii.js';
 
 export const EMAIL_TICKET_TYPES = new Set<TransactionType>([
@@ -101,6 +101,27 @@ export async function emailTicketProcessing(transactionId: string) {
   } catch (error) {
     console.error('[email] Could not send ticket-processing email', { transactionId, error });
     return { sent: false, reason: 'Email could not be sent' };
+  }
+}
+
+export async function emailTicketProviderUpdate(transactionId: string, message: string) {
+  try {
+    const transaction = await prisma.transaction.findUnique({
+      where: { id: transactionId },
+      include: { user: { select: { email: true, fullName: true } } }
+    });
+    if (!transaction || transaction.status !== TransactionStatus.PENDING || !EMAIL_TICKET_TYPES.has(transaction.type)) return;
+    const metadata = transaction.metadata as Record<string, unknown> | null;
+    await sendTicketProviderUpdateEmail({
+      to: transaction.user.email,
+      name: transaction.user.fullName,
+      service: serviceLabel(metadata?.service, transaction.description),
+      reference: transaction.reference,
+      message,
+      provider: transaction.provider === 'ktech' || transaction.provider === 'ktech_dispatching' ? 'K-Tech' : 'Techhub'
+    });
+  } catch (error) {
+    console.error('[email] Could not send ticket provider update', { transactionId, error });
   }
 }
 
