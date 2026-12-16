@@ -223,6 +223,16 @@ export function createApp() {
     return express.json({ limit: '20mb' })(req, res, next);
   });
 
+  // Prices and service availability are admin-editable at runtime. Prevent
+  // browsers, proxies, and CDNs from serving yesterday's API response after
+  // an administrator saves a new value.
+  app.use('/api', (_req, res, next) => {
+    res.set('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    res.set('Pragma', 'no-cache');
+    res.set('Expires', '0');
+    next();
+  });
+
   app.use('/api/auth', authLimiter, authRoutes);
   app.use('/api/assistant', assistantRoutes);
   // Password reset is public and therefore receives the same strict anti-brute-force limit as login.

@@ -134,6 +134,7 @@ export default function VerificationPage({ mode }: { mode: Mode }) {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
   const [prices, setPrices] = useState<Record<string, number>>({});
+  const [ninModificationFrom, setNinModificationFrom] = useState<number>();
   const [slipResult, setSlipResult] = useState<SlipResult | null>(null);
   const [asyncResult, setAsyncResult] = useState<AsyncResult | null>(null);
   const [ticketStatus, setTicketStatus] = useState<TicketStatus | null>(null);
@@ -159,6 +160,11 @@ export default function VerificationPage({ mode }: { mode: Mode }) {
       }),
       api.get<{ data: { unitPrice: number } }>('/verification/bvn/license-onboarding/prices')
         .then((result) => setPrices((current) => ({ ...current, BVN_LICENSE_ONBOARDING: Number(result.data.unitPrice) }))),
+      api.get<{ data: Array<{ unitPrice: number; isActive: boolean }> }>('/nin-modification/prices')
+        .then((result) => {
+          const activePrices = (result.data ?? []).filter((row) => row.isActive).map((row) => Number(row.unitPrice));
+          if (activePrices.length) setNinModificationFrom(Math.min(...activePrices));
+        }),
     ]).catch(() => setMessage('Unable to load current prices. Please refresh and try again.'));
   }, []);
 
@@ -375,7 +381,7 @@ export default function VerificationPage({ mode }: { mode: Mode }) {
                     {item.id === 'license-onboarding'
                       ? money(prices.BVN_LICENSE_ONBOARDING)
                       : item.id === 'modification'
-                      ? 'From ₦5,000'
+                      ? `From ${money(ninModificationFrom)}`
                       : item.id === 'validation'
                         ? `From ${money(Number.isFinite(from) ? from : undefined)}`
                         : money(from)}

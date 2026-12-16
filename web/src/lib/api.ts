@@ -89,6 +89,7 @@ async function request<T>(
       method,
       headers,
       body: body !== undefined ? JSON.stringify(body) : undefined,
+      ...(method === 'GET' ? { cache: 'no-store' as const } : {}),
       ...(timeout.signal ? { signal: timeout.signal } : {})
     });
 
@@ -137,7 +138,7 @@ export const api = {
     const token = getAccessToken();
     const timeout = timeoutSignal(90_000);
     try {
-      const res = await fetch(`${API_BASE}/api${path}`, { headers: token ? { Authorization: `Bearer ${token}` } : {}, ...(timeout.signal ? { signal: timeout.signal } : {}) });
+      const res = await fetch(`${API_BASE}/api${path}`, { headers: token ? { Authorization: `Bearer ${token}` } : {}, cache: 'no-store', ...(timeout.signal ? { signal: timeout.signal } : {}) });
       if (!res.ok) {
         // A gateway 5xx (no JSON body) means the server or provider was slow or
         // unreachable, not that the request was wrong - say so instead of a bare status code.
