@@ -1014,7 +1014,11 @@ function findFilePayload(value: unknown): { base64?: string; fileName?: string; 
   return undefined;
 }
 
-async function deliverAsyncResult(transaction: Prisma.TransactionGetPayload<Record<string, never>>, response: Record<string, unknown> | null) {
+async function deliverAsyncResult(
+  transaction: Prisma.TransactionGetPayload<Record<string, never>>,
+  response: Record<string, unknown> | null,
+  outcome: 'success' | 'failure' = 'success'
+) {
   const resultPayload = response ?? {};
   const message = findResponseValue(resultPayload, ['message', 'description', 'note', 'remarks']);
   const url = findResponseValue(resultPayload, ['pdf_url', 'file_url', 'download_url', 'document_url', 'slip_url', 'certificate_url', 'certificate_pdf_url', 'result_url', 'report_url', 'url']);
@@ -1036,34 +1040,67 @@ async function deliverAsyncResult(transaction: Prisma.TransactionGetPayload<Reco
   if (!admin) throw new Error('No active admin is available to own the automated delivery');
   const metadata = transaction.metadata as Record<string, unknown> | null;
   const service = String(metadata?.service ?? 'Identity service').replaceAll('_', ' ');
-  const title = `${service} result`;
-  const resultMessage = message?.slice(0, 500) || 'Your request was completed successfully. The provider did not include an additional result message.';
-  const description = message?.slice(0, 2000) || 'Your completed result is ready to download.';
+  const title = `${service} ${outcome === 'success' ? 'result' : 'status update'}`;
+  const resultMessage = message?.slice(0, 500) || (outcome === 'success'
+    ? 'Your request was completed successfully. The provider did not include an additional result message.'
+    : 'The provider reported that this request could not be completed.');
+  const description = message?.slice(0, 2000) || (outcome === 'success' ? 'Your completed result is ready to download.' : 'The provider reported that this request could not be completed.');
   const fileName = filePayload?.fileName || findResponseValue(response, ['file_name', 'filename']) || `${transaction.reference}.pdf`;
-  if (url) {
+  if (outcome === 'success' && url) {
     const delivery = await createUserDeliveryLink({ userId: transaction.userId, adminId: admin.id, title, description, fileName, mimeType: findResponseValue(response, ['mime_type', 'content_type']) || 'application/pdf', url, reference: transaction.reference });
     return { id: delivery.id, created: true };
   }
-  if (!base64) {
-    const pdf = await renderUserDeliverySlip({ title, message: resultMessage, reference: transaction.reference, outcome: 'success' });
+  if (outcome === 'failure' || !base64) {
+    const pdf = await renderUserDeliverySlip({ title, message: resultMessage, reference: transaction.reference, outcome });
     const delivery = await createUserDelivery({
       userId: transaction.userId,
       adminId: admin.id,
       title,
       description: resultMessage,
-      fileName: `${transaction.reference}-result.pdf`,
+      fileName: `${transaction.reference}-${outcome === 'success' ? 'result' : 'status'}.pdf`,
       mimeType: 'application/pdf',
       base64: pdf.toString('base64'),
       reference: transaction.reference,
-      outcome: 'success'
+      outcome
     });
     return { id: delivery.id, created: true };
   }
   const dataUriMime = base64?.match(/^data:([^;]+);base64,/)?.[1];
   const mimeType = dataUriMime || filePayload?.mimeType || findResponseValue(response, ['mime_type', 'content_type', 'mimetype']) || 'application/pdf';
   const encoded = base64!.replace(/^data:[^;]+;base64,/i, '').replace(/\s+/g, '');
-  const delivery = await createUserDelivery({ userId: transaction.userId, adminId: admin.id, title, description, fileName, mimeType, base64: encoded, reference: transaction.reference });
+  const delivery = await createUserDelivery({ userId: transaction.userId, adminId: admin.id, title, description, fileName, mimeType, base64: encoded, reference: transaction.reference, outcome });
   return { id: delivery.id, created: true };
+}
+
+/** Backfill terminal async provider outcomes that were settled before every
+ * outcome was written to My Deliveries. Safe to call repeatedly. */
+export async function ensureAsyncOutcomeDeliveries(userId: string) {
+  const transactions = await prisma.transaction.findMany({
+    where: {
+      userId,
+      type: TransactionType.IDENTITY_SERVICE_REQUEST,
+      provider: { in: ['ktech', 'ktech_dispatching', 'techhub'] },
+      status: { in: [TransactionStatus.SUCCESS, TransactionStatus.FAILED] }
+    },
+    orderBy: { updatedAt: 'desc' },
+    take: 200
+  });
+  if (!transactions.length) return;
+  const existingDeliveries = await prisma.userDelivery.findMany({
+    where: { userId, reference: { in: transactions.map((transaction) => transaction.reference) } },
+    select: { reference: true }
+  });
+  const existingReferences = new Set(existingDeliveries.map((delivery) => delivery.reference));
+  for (const transaction of transactions) {
+    if (existingReferences.has(transaction.reference)) continue;
+    const metadata = transaction.metadata as Record<string, unknown> | null;
+    const response = openPII<{ response?: Record<string, unknown> | null }>(metadata?.pii)?.response ?? null;
+    try {
+      await deliverAsyncResult(transaction, response, transaction.status === TransactionStatus.SUCCESS ? 'success' : 'failure');
+    } catch (error) {
+      console.error('[async-delivery] could not backfill terminal outcome', { transactionId: transaction.id, error });
+    }
+  }
 }
 
 async function notifyAsyncResult(transaction: Prisma.TransactionGetPayload<Record<string, never>>, status: 'success' | 'failed', response: Record<string, unknown> | null, deliveryId?: string) {
@@ -1167,6 +1204,10 @@ async function settleAsyncTransaction(
       const delivery = await deliverAsyncResult(transaction, saved);
       if (delivery?.created) await notifyAsyncResult(transaction, 'success', saved, delivery.id);
       await emailTicketCompleted(transaction.id, Boolean(delivery));
+    } else if (transaction.status === TransactionStatus.FAILED && result.status === 'failed') {
+      // Older failed tickets may predate failure slips in My Deliveries. This
+      // idempotent lookup also repairs a delivery missed after settlement.
+      await deliverAsyncResult(transaction, result.response, 'failure');
     }
     return {
       ticketId: result.ticketId,
@@ -1249,6 +1290,7 @@ async function settleAsyncTransaction(
       showAsPopup: true
     });
   }
+  await deliverAsyncResult(transaction, result.response, 'failure');
   return { ticketId: result.ticketId, status: 'failed', response: result.response };
 }
 
