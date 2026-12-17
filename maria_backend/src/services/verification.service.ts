@@ -1375,19 +1375,21 @@ export async function settleKtechTicket(params: {
       OR: identifiers
     }
   });
-  // K-Tech's transaction.updated event may use its own MDL reference, while
-  // the ticket submit response stores that provider reference inside encrypted
-  // submit_raw for older rows. Match it there as a safe fallback, then persist
-  // the searchable mapping for subsequent retries.
+  // Older rows can lack a searchable provider_reference; K-Tech may also send
+  // a retry after polling has already closed the ticket. Search a bounded set
+  // of recent terminal as well as pending requests, then save the exact mapping
+  // so subsequent webhook retries take the indexed lookup path above.
   if (!transaction && params.reference) {
-    const pendingTransactions = await prisma.transaction.findMany({
+    const candidateTransactions = await prisma.transaction.findMany({
       where: {
         provider: { in: ['ktech', 'techhub', 'ktech_dispatching'] },
         type: { in: [TransactionType.IDENTITY_SERVICE_REQUEST, TransactionType.CAC_SERVICE_REQUEST] },
-        status: TransactionStatus.PENDING
-      }
+        status: { in: [TransactionStatus.PENDING, TransactionStatus.SUCCESS, TransactionStatus.FAILED, TransactionStatus.REVERSED] }
+      },
+      orderBy: { updatedAt: 'desc' },
+      take: 500
     });
-    transaction = pendingTransactions.find((candidate) => {
+    transaction = candidateTransactions.find((candidate) => {
       const pii = decryptTransactionPII(candidate.metadata);
       return ktechProviderReference(pii?.submit_raw) === params.reference;
     }) ?? null;
