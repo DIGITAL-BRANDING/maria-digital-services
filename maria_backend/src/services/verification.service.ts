@@ -914,14 +914,12 @@ async function checkAsyncServiceStatus(params: {
   // poll called the provider again, wrote `FAILED` back over `REVERSED`, and tried
   // to refund a second time.
   //
-  // One exception: an IPE ticket that failed is closed as FAILED *without* a refund
-  // (non-refundable). If the provider later refunds it anyway, the only way we find
-  // out by polling is to ask the provider again, so that one state is re-checked.
+  // A failed ticket without a provider refund stays FAILED. Recheck it by polling
+  // so a later provider-confirmed refund can still be passed back to the customer.
   // It stays cheap and quiet: unless the provider reports an actual refund,
   // settleAsyncTransaction() changes nothing and sends no notification.
-  const closedService = (transaction.metadata as { service?: VerificationServiceKey } | null)?.service;
   const awaitingPossibleProviderRefund =
-    transaction.status === TransactionStatus.FAILED && closedService === 'IPE_CLEARANCE';
+    transaction.status === TransactionStatus.FAILED && ['ktech', 'ktech_dispatching', 'techhub'].includes(transaction.provider ?? '');
   const isClosed =
     transaction.status === TransactionStatus.SUCCESS ||
     transaction.status === TransactionStatus.FAILED ||
@@ -951,7 +949,7 @@ async function checkAsyncServiceStatus(params: {
   try {
     result = await params.call(ticketId, provider);
   } catch (error) {
-    // The extra re-check of a failed IPE ticket is best-effort: it must never turn
+    // The extra re-check of a failed ticket is best-effort: it must never turn
     // a ticket we can already answer from our own DB into an error just because the
     // provider is unreachable right now. (For a genuinely pending ticket the error
     // still propagates exactly as before.)
@@ -1078,7 +1076,7 @@ async function notifyAsyncResult(transaction: Prisma.TransactionGetPayload<Recor
     : '';
   const body = status === 'success'
     ? [providerMessage?.slice(0, 400), deliveryId ? 'Your result is ready in My Deliveries.' : 'Your request was completed successfully.'].filter(Boolean).join(' ')
-    : `${providerMessage?.slice(0, 500) || 'Your request could not be completed.'}${guidance} Your wallet refund, if applicable, is shown in your transaction history.`;
+    : `${providerMessage?.slice(0, 500) || 'Your request could not be completed.'}${guidance} The provider confirmed a refund, and the amount has been returned to your wallet.`;
   await notifyUser({
     userId: transaction.userId,
     type: 'SYSTEM',
@@ -1218,24 +1216,10 @@ async function settleAsyncTransaction(
     return { ticketId: result.ticketId, status: 'success', response: result.response };
   }
 
-  // 'failed' - for most async services the provider auto-refunds its own
-  // balance per the docs, and we mirror that by refunding the user's MDL
-  // wallet the moment we learn the outcome (which may be well after the
-  // original submit, hence this living here rather than in submitAsyncService
-  // above). IPE Clearance is the documented exception: K-Tech's own IPE page
-  // states in bold "IPE IS NOT REFUNDABLE" - NIMC does the lookup and is paid
-  // for it regardless of the result, so K-Tech does not refund its balance for
-  // a failed ticket, and refunding the customer here would mean MDL eats that
-  // cost every time. This only affects a ticket that was actually submitted
-  // and later resolves to 'failed'; a request that never got a ticket_id in
-  // the first place is still refunded in submitAsyncService above, since
-  // nothing was actually processed in that case.
-  //
-  // The one thing that lifts the IPE exception is the provider REALLY refunding
-  // (refundedByProvider): then there is no cost left for us to absorb, and
-  // withholding the refund would just keep the customer's money for nothing.
-  const service = (existingMetadata as { service?: VerificationServiceKey }).service;
-  const refundable = service !== 'IPE_CLEARANCE' || refundedByProvider;
+  // A failure status alone does not mean the upstream provider returned its
+  // charge. Credit the user's wallet only when the provider explicitly signals
+  // a refund. This covers every async service, including IPE and Personalization.
+  const refundable = refundedByProvider;
 
   await prisma.transaction.update({
     where: { id: transaction.id },
@@ -1255,18 +1239,21 @@ async function settleAsyncTransaction(
     await refundWallet({ transactionId: transaction.id, userId: transaction.userId });
     await notifyAsyncResult(transaction, 'failed', result.response);
   } else {
-    // Non-refundable: one specific notice that explains why the charge stands.
-    // The generic "update" notice is deliberately NOT sent on top of it.
+    // No provider refund was reported: keep the charge and explain why once.
     await notifyUser({
       userId: transaction.userId,
       type: 'WALLET',
-      title: 'IPE Clearance was not successful',
-      body: [findResponseValue(result.response, ['message', 'description', 'note', 'remarks'])?.slice(0, 400), `Your IPE Clearance request (₦${koboToNaira(transaction.amountKobo).toLocaleString('en-NG', { minimumFractionDigits: 2 })}) could not be completed. This service is non-refundable once submitted, so the charge stands - please double-check the Tracking ID before submitting again.`].filter(Boolean).join(' '),
+      title: `${serviceLabelForOutcome(existingMetadata)} was not successful`,
+      body: [findResponseValue(result.response, ['message', 'description', 'note', 'remarks'])?.slice(0, 400), `Your request (₦${koboToNaira(transaction.amountKobo).toLocaleString('en-NG', { minimumFractionDigits: 2 })}) could not be completed. The provider did not return a refund for this request, so the charge remains.`].filter(Boolean).join(' '),
       data: { transactionId: transaction.id },
       showAsPopup: true
     });
   }
   return { ticketId: result.ticketId, status: 'failed', response: result.response };
+}
+
+function serviceLabelForOutcome(metadata: Record<string, unknown>) {
+  return String(metadata.service ?? 'Service').replaceAll('_', ' ');
 }
 
 /**

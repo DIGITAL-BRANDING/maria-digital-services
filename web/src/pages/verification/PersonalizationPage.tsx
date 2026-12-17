@@ -196,6 +196,10 @@ export default function PersonalizationPage() {
               </div>
             )}
 
+            <p className="mt-4 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 font-body text-sm leading-relaxed text-amber-950">
+              <b>Important:</b> NIN Personalization requests are non-refundable once submitted. Please confirm that your Tracking ID is correct and that any required IPE Clearance has been completed before continuing.
+            </p>
+
             <label className="mt-5 flex items-start gap-2 font-body text-xs text-[#0b2f73]/80">
               <input type="checkbox" required checked={consent} onChange={(e) => setConsent(e.target.checked)} className="mt-0.5 h-4 w-4 shrink-0 rounded border-blue-300 text-[#0b2f73] focus:ring-[#0b2f73]" />
               I confirm that I have the legal right to request this NIN personalization service.

@@ -214,7 +214,7 @@ verificationRoutes.get('/bvn/license-onboarding/history', async (req, res) => {
 // verification.service.ts), so this is deliberately generic rather than
 // guessed from data we don't have.
 function friendlyOutcomeMessage(status: string): string | null {
-  if (status === 'failed') return 'This request could not be completed by the verification provider. Your payment has been refunded to your wallet.';
+  if (status === 'failed') return 'The provider could not complete this request. A wallet refund is issued only when the provider confirms it has refunded the request.';
   if (status === 'reversed') return 'This request was reversed. Your payment has been refunded to your wallet.';
   return null;
 }
