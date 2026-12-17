@@ -57,11 +57,6 @@ const ninValidationType = z.enum([
   'update_records'
 ]);
 
-/** `?async=1` - answer as soon as the wallet is debited; the page polls GET /slip/:reference. */
-function wantsBackground(req: Request) {
-  return req.query.async === '1';
-}
-
 function slipResponse(result: Awaited<ReturnType<typeof purchaseNinByNin>>) {
   return {
     status: result.status,
@@ -332,8 +327,7 @@ verificationRoutes.post('/nin/by-nin', async (req, res) => {
     userId: req.user!.id,
     nin: body.nin,
     tier: body.tier,
-    idempotencyKey: idempotencyKeyFrom(req),
-    background: wantsBackground(req)
+    idempotencyKey: idempotencyKeyFrom(req)
   });
   res.json(slipResponse(result));
 });
@@ -345,8 +339,7 @@ verificationRoutes.post('/nin/by-phone', async (req, res) => {
     userId: req.user!.id,
     phone: body.phone,
     tier: body.tier,
-    idempotencyKey: idempotencyKeyFrom(req),
-    background: wantsBackground(req)
+    idempotencyKey: idempotencyKeyFrom(req)
   });
   res.json(slipResponse(result));
 });
@@ -368,8 +361,7 @@ verificationRoutes.post('/nin/by-demographic', async (req, res) => {
     lastname: body.lastname,
     dob: body.dob,
     gender: body.gender,
-    idempotencyKey: idempotencyKeyFrom(req),
-    background: wantsBackground(req)
+    idempotencyKey: idempotencyKeyFrom(req)
   });
   res.json(slipResponse(result));
 });
@@ -381,8 +373,7 @@ verificationRoutes.post('/bvn/slip', async (req, res) => {
     userId: req.user!.id,
     bvn: body.bvn,
     tier: body.tier,
-    idempotencyKey: idempotencyKeyFrom(req),
-    background: wantsBackground(req)
+    idempotencyKey: idempotencyKeyFrom(req)
   });
   res.json(slipResponse(result));
 });

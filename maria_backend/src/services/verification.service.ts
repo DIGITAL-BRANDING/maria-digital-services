@@ -259,6 +259,64 @@ export type SlipPurchaseResult = {
   balanceAfter: number;
 };
 
+const INSTANT_VERIFICATION_MAX_PENDING_MS = 2 * 60 * 1000;
+
+async function failAndRefundInstantVerification(transaction: {
+  id: string;
+  userId: string;
+  status: TransactionStatus;
+  updatedAt: Date;
+  metadata: Prisma.JsonValue | null;
+}, reason: string) {
+  const metadata = (transaction.metadata as Record<string, unknown> | null) ?? {};
+  if (transaction.status === TransactionStatus.FAILED && metadata.provider_outcome === 'unconfirmed_refund_pending') {
+    await refundWallet({ transactionId: transaction.id, userId: transaction.userId, reason: 'instant verification could not be confirmed' });
+    await prisma.transaction.update({
+      where: { id: transaction.id },
+      data: { metadata: { ...metadata, provider_outcome: 'unconfirmed_refunded' } as Prisma.InputJsonValue }
+    });
+    return true;
+  }
+  if (transaction.status !== TransactionStatus.PENDING) return false;
+  const claimed = await prisma.transaction.updateMany({
+    where: { id: transaction.id, status: TransactionStatus.PENDING, updatedAt: transaction.updatedAt },
+    data: {
+      status: TransactionStatus.FAILED,
+      metadata: { ...metadata, provider_outcome: 'unconfirmed_refund_pending', failure_message: reason.slice(0, 500) } as Prisma.InputJsonValue
+    }
+  });
+  if (claimed.count !== 1) return false;
+  await refundWallet({ transactionId: transaction.id, userId: transaction.userId, reason: 'instant verification could not be confirmed' });
+  await prisma.transaction.update({
+    where: { id: transaction.id },
+    data: { metadata: { ...metadata, provider_outcome: 'unconfirmed_refunded' } as Prisma.InputJsonValue }
+  });
+  return true;
+}
+
+/** Instant NIN/BVN lookups must not leave customer funds held for manual review. */
+export async function refundStaleInstantVerifications() {
+  const cutoff = new Date(Date.now() - INSTANT_VERIFICATION_MAX_PENDING_MS);
+  const stale = await prisma.transaction.findMany({
+    where: {
+      type: { in: [TransactionType.NIN_VERIFICATION, TransactionType.BVN_VERIFICATION] },
+      OR: [
+        { status: TransactionStatus.PENDING, updatedAt: { lt: cutoff } },
+        { status: TransactionStatus.FAILED, metadata: { path: ['provider_outcome'], equals: 'unconfirmed_refund_pending' } }
+      ]
+    },
+    orderBy: { updatedAt: 'asc' },
+    take: 100
+  });
+  for (const transaction of stale) {
+    try {
+      await failAndRefundInstantVerification(transaction, 'The instant verification provider did not confirm this request in time.');
+    } catch (error) {
+      console.error('[instant-verification] could not release stale pending charge', transaction.id, error);
+    }
+  }
+}
+
 /**
  * Shared by all four slip flows (NIN-by-NIN, NIN-by-Phone, NIN-by-Demographic,
  * BVN Slip): debit first, call the selected identity provider, refund on
@@ -349,7 +407,18 @@ async function purchaseSlip(params: {
 
   const settle = async (): Promise<SlipPurchaseResult> => {
     const providerStartedAt = Date.now();
-    const provider = await params.call(debit.reference);
+    let provider: TechhubSlipResult;
+    try {
+      provider = await params.call(debit.reference);
+    } catch (error) {
+      console.error('[slip] instant provider call threw', { service: params.service, provider: params.provider, reference: debit.reference, error });
+      provider = {
+        ok: false,
+        ambiguous: true,
+        message: 'The verification provider did not confirm this instant request.',
+        raw: null
+      };
+    }
     const providerMs = Date.now() - providerStartedAt;
     console.info('[slip-timing] provider responded', {
       service: params.service,
@@ -414,38 +483,33 @@ async function purchaseSlip(params: {
     }
 
     if (provider.ambiguous) {
-      // Hubbu may have fulfilled the request despite a timeout, malformed
-      // response, or dropped connection. Keep it pending for reconciliation;
-      // refunding could give the customer both the slip and their money back.
-      await prisma.transaction.update({
-        where: { id: debit.transaction.id },
-        data: {
-          provider: params.provider,
-          metadata: {
-            service: params.service,
-            ...params.operational,
-            unit_price: price.unitPrice,
-            provider_outcome: 'unknown',
-            pii: sealPII(params.pii)
-          } as Prisma.InputJsonValue
-        }
-      });
-      // Put it on /admin/provider-reconciliation so an admin who sees it as
-      // successful on the provider's dashboard can settle it (and one who
-      // doesn't can refund it) - without this it sat PENDING with nobody alerted.
-      await flagPendingReconciliation({
-        transactionId: debit.transaction.id,
-        provider: params.provider,
-        providerMessage: provider.message,
-        rawStatus: provider.raw
-      }).catch((error) => console.error('[reconcile] failed to flag ambiguous slip', debit.transaction.id, error));
+      // NIN/BVN slip verification is sold as an instant lookup. Do not leave
+      // the customer's charge held for manual reconciliation when the provider
+      // times out or gives an unreadable response; close and refund it.
+      const reason = provider.message || 'The provider did not confirm this instant verification.';
+      let settled = await failAndRefundInstantVerification(debit.transaction, reason);
+      let current = settled ? null : await prisma.transaction.findUnique({ where: { id: debit.transaction.id } });
+      if (current?.status === TransactionStatus.PENDING) {
+        settled = await failAndRefundInstantVerification(current, reason);
+        current = settled ? null : await prisma.transaction.findUnique({ where: { id: debit.transaction.id } });
+      }
+      if (current?.status === TransactionStatus.SUCCESS) {
+        return {
+          status: true,
+          message: 'Verification completed successfully.',
+          reference: debit.reference,
+          transactionId: debit.transaction.id,
+          balanceAfter: koboToNaira(current.balanceAfterKobo)
+        };
+      }
+      const refunded = settled || current?.status === TransactionStatus.REVERSED;
+      const user = refunded ? await prisma.user.findUnique({ where: { id: params.userId }, select: { walletBalanceKobo: true } }) : null;
       return {
         status: false,
-        pending: true,
         transactionId: debit.transaction.id,
-        message: provider.message,
+        message: `${reason}${refunded ? ' Your payment has been refunded to your wallet.' : ' Please contact support so we can resolve this promptly.'}`,
         reference: debit.reference,
-        balanceAfter: debit.balanceAfter
+        balanceAfter: user ? koboToNaira(user.walletBalanceKobo) : debit.balanceAfter
       };
     }
 
@@ -552,7 +616,7 @@ export type SlipStatus =
  * when the request has succeeded; while it is processing this is a tiny reply.
  */
 export async function getSlipStatus(params: { userId: string; reference: string }): Promise<SlipStatus> {
-  const transaction = await prisma.transaction.findFirst({
+  let transaction = await prisma.transaction.findFirst({
     where: {
       userId: params.userId,
       reference: params.reference,
@@ -560,6 +624,11 @@ export async function getSlipStatus(params: { userId: string; reference: string 
     }
   });
   if (!transaction) throw new ApiError(404, 'Request not found', 'TRANSACTION_NOT_FOUND');
+  if (transaction.status === TransactionStatus.PENDING
+    && Date.now() - transaction.updatedAt.getTime() >= INSTANT_VERIFICATION_MAX_PENDING_MS) {
+    await failAndRefundInstantVerification(transaction, 'The instant verification provider did not confirm this request in time.');
+    transaction = await prisma.transaction.findUnique({ where: { id: transaction.id } }) ?? transaction;
+  }
   const metadata = transaction.metadata as Record<string, unknown> | null;
 
   if (transaction.status === TransactionStatus.SUCCESS) {

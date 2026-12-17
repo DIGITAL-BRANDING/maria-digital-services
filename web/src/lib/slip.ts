@@ -52,7 +52,10 @@ export async function submitSlip(
 ): Promise<SlipOutcome> {
   let submitted: SubmitResponse;
   try {
-    submitted = await api.post<SubmitResponse>(`${path}?async=1`, body, true, 30_000, idempotencyKey);
+    // NIN/BVN verification is an instant provider lookup, so wait for its
+    // actual outcome instead of returning an artificial PENDING response.
+    // Keep the client timeout above the providers' 45–60 second limits.
+    submitted = await api.post<SubmitResponse>(path, body, true, 70_000, idempotencyKey);
   } catch (error) {
     if (error instanceof ApiError || !(error instanceof Error)) throw error;
     // Cut off before we saw the answer: the debit may or may not have happened.

@@ -18,6 +18,7 @@ import { createApp } from './app.js';
 import { prisma } from './lib/prisma.js';
 import { alertCriticalError } from './lib/alerts.js';
 import { purgeExpiredPii } from './scripts/purge-expired-pii.js';
+import { refundStaleInstantVerifications } from './services/verification.service.js';
 
 process.on('uncaughtException', (error) => {
   console.error('[server] uncaught exception', error);
@@ -110,6 +111,17 @@ async function startServer() {
         void purgeExpiredPii().catch((error) => void alertCriticalError('Scheduled PII purge failed', error));
       }, PII_PURGE_INTERVAL_MS);
     }, 60_000);
+
+    // Instant NIN/BVN verification requests should never leave wallet funds
+    // held for manual review. Release stale pending charges after the provider
+    // timeout window; conditional updates keep concurrent workers idempotent.
+    const INSTANT_VERIFICATION_SWEEP_INTERVAL_MS = 60_000;
+    setTimeout(() => {
+      void refundStaleInstantVerifications().catch((error) => void alertCriticalError('Instant verification cleanup failed', error));
+      setInterval(() => {
+        void refundStaleInstantVerifications().catch((error) => void alertCriticalError('Instant verification cleanup failed', error));
+      }, INSTANT_VERIFICATION_SWEEP_INTERVAL_MS);
+    }, INSTANT_VERIFICATION_SWEEP_INTERVAL_MS);
 
     server.on('error', (err: NodeJS.ErrnoException) => {
       if (err.code === 'EADDRINUSE') {
