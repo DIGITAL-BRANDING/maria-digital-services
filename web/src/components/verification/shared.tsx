@@ -620,6 +620,7 @@ export type ServiceTicket = {
   amount: number;
   tracking_id: string | null;
   nin: string | null;
+  result_nin?: string | null;
   email: string | null;
   has_document: boolean;
   created_at: string;
@@ -685,6 +686,7 @@ export function TicketTrackingTable({
   loading,
   checkingId,
   onCheck,
+  onVerifyNin,
   search,
   onSearchChange,
   serviceLabel,
@@ -695,6 +697,7 @@ export function TicketTrackingTable({
   loading: boolean;
   checkingId: string | null;
   onCheck: (ticketId: string | null) => void;
+  onVerifyNin?: (ticket: ServiceTicket) => void;
   search: string;
   onSearchChange: (v: string) => void;
   /** How to label the "Service" column - a fixed string, or per-row when the table combines several service keys (e.g. Validation's four detail types). */
@@ -743,7 +746,7 @@ export function TicketTrackingTable({
           <table className="w-full text-left font-body text-xs">
             <thead>
               <tr className="border-b border-blue-100 text-[#0b2f73]/70">
-                {['Check Status', 'Service', 'Tracking ID', 'Message', 'Status', 'File', 'Date'].map((h) => (
+                {['Check Status', 'Service', 'Tracking ID', 'Message', 'Status', ...(onVerifyNin ? ['NIN verification'] : []), 'File', 'Date'].map((h) => (
                   <th key={h} className="whitespace-nowrap px-3 py-2 font-semibold">
                     {h}
                   </th>
@@ -772,6 +775,11 @@ export function TicketTrackingTable({
                   <td className="whitespace-nowrap px-3 py-2">
                     <StatusBadge status={t.status} />
                   </td>
+                  {onVerifyNin && <td className="whitespace-nowrap px-3 py-2">
+                    {t.status === 'success' && t.result_nin ? (
+                      <button type="button" onClick={() => onVerifyNin(t)} className="rounded-lg bg-[#0b2f73] px-3 py-1.5 font-bold text-white">Verify NIN</button>
+                    ) : <span className="text-[#0b2f73]/40">—</span>}
+                  </td>}
                   <td className="whitespace-nowrap px-3 py-2">
                     {t.has_document ? <button onClick={() => void openDocument(t)} className="rounded-lg bg-gold-500 px-2 py-1.5 font-bold text-ink"><Download size={12} className="mr-1 inline" /> Download</button> : <span className="text-[#0b2f73]/40">—</span>}
                   </td>

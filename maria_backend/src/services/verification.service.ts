@@ -1797,11 +1797,27 @@ export type ServiceTicketEntry = {
   amount: number;
   tracking_id: string | null;
   nin: string | null;
+  result_nin: string | null;
   email: string | null;
   has_document: boolean;
   created_at: string;
   updated_at: string;
 };
+
+function ipeResultNin(response: unknown): string | null {
+  const structured = findResponseValue(response, ['new_nin', 'newnin', 'new nin']) ?? findResponseValue(response, ['nin']);
+  if (structured && /^\d{11}$/.test(structured)) return structured;
+  const findLabeledNin = (value: unknown): string | null => {
+    if (typeof value === 'string') return value.match(/\bnew\s*nin\s*[:=-]?\s*(\d{11})(?!\d)/i)?.[1] ?? null;
+    if (!value || typeof value !== 'object') return null;
+    for (const child of Object.values(value)) {
+      const found = findLabeledNin(child);
+      if (found) return found;
+    }
+    return null;
+  };
+  return findLabeledNin(response);
+}
 
 function asyncArtifact(pii: Record<string, unknown> | null, keys: string[]) {
   const visited = new Set<object>();
@@ -1880,6 +1896,8 @@ export async function listServiceTickets(userId: string, services: string | stri
         amount: koboToNaira(transaction.amountKobo),
         tracking_id: typeof pii?.tracking_id === 'string' ? pii.tracking_id : null,
         nin: typeof pii?.nin === 'string' ? pii.nin : null,
+        result_nin: metadata?.service === 'IPE_CLEARANCE' && transaction.status === TransactionStatus.SUCCESS
+          ? ipeResultNin(pii?.response) ?? ipeResultNin(metadata?.progress_notes) : null,
         email: typeof pii?.email === 'string' ? pii.email : null,
         has_document: Boolean(asyncArtifact(pii, [
           'pdf_base64', 'certificate_pdf_base64', 'attestation_pdf_base64',
