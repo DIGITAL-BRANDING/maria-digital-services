@@ -3,6 +3,7 @@ import { Loader2, RefreshCw } from 'lucide-react';
 import AppShell from '../../components/AppShell';
 import { api, ApiError, INTERRUPTED_MESSAGE, SLIP_REQUEST_TIMEOUT_MS, wasInterrupted } from '../../lib/api';
 import { PinConfirmDialog } from '../../components/PinConfirmDialog';
+import { NinResultVerification } from '../../components/verification/NinResultVerification';
 import {
   PageHeader,
   StatusBadge,
@@ -18,6 +19,7 @@ import {
   parseBulkLines,
   useIdempotencyKey,
   type BulkSubmitSummary,
+  type ServiceTicket,
 } from '../../components/verification/shared';
 
 const SERVICE_KEY = 'NIN_PERSONALIZATION';
@@ -33,6 +35,7 @@ export default function PersonalizationPage() {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
   const [checkingId, setCheckingId] = useState<string | null>(null);
+  const [verifyTicket, setVerifyTicket] = useState<ServiceTicket | null>(null);
   const [search, setSearch] = useState('');
   const [mode, setMode] = useState<'single' | 'bulk'>('single');
   const [bulkText, setBulkText] = useState('');
@@ -235,7 +238,7 @@ export default function PersonalizationPage() {
                 <table className="w-full text-left font-body text-xs">
                   <thead>
                     <tr className="border-b border-blue-100 text-[#0b2f73]/70">
-                      {['Check Status', 'Service', 'Tracking ID', 'Message', 'Status', 'Date'].map((h) => (
+                      {['Check Status', 'Service', 'Tracking ID', 'Message', 'Status', 'NIN verification', 'Date'].map((h) => (
                         <th key={h} className="whitespace-nowrap px-3 py-2 font-semibold">
                           {h}
                         </th>
@@ -264,6 +267,11 @@ export default function PersonalizationPage() {
                         <td className="whitespace-nowrap px-3 py-2">
                           <StatusBadge status={t.status} />
                         </td>
+                        <td className="whitespace-nowrap px-3 py-2">
+                          {t.status === 'success' && t.result_nin ? (
+                            <button type="button" onClick={() => setVerifyTicket(t)} className="rounded-lg bg-[#0b2f73] px-3 py-1.5 font-bold text-white">Verify NIN</button>
+                          ) : <span className="text-[#0b2f73]/40">—</span>}
+                        </td>
                         <td className="whitespace-nowrap px-3 py-2 text-[#0b2f73]/70">{new Date(t.created_at).toLocaleDateString()}</td>
                       </tr>
                     ))}
@@ -276,6 +284,7 @@ export default function PersonalizationPage() {
       </div>
 
       <PinConfirmDialog open={showPin} onClose={() => setShowPin(false)} onVerified={submit} />
+      {verifyTicket && <NinResultVerification key={verifyTicket.transaction_id} ticket={verifyTicket} onClose={() => setVerifyTicket(null)} />}
     </AppShell>
   );
 }

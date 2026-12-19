@@ -3,6 +3,7 @@ import { Info, Loader2 } from 'lucide-react';
 import AppShell from '../../components/AppShell';
 import { api, ApiError, INTERRUPTED_MESSAGE, SLIP_REQUEST_TIMEOUT_MS, wasInterrupted } from '../../lib/api';
 import { PinConfirmDialog } from '../../components/PinConfirmDialog';
+import { NinResultVerification } from '../../components/verification/NinResultVerification';
 import {
   PageHeader,
   StepLabel,
@@ -29,6 +30,7 @@ import {
   type SlipIconVariant,
   type AsyncResult,
   type TicketStatus,
+  type ServiceTicket,
 } from '../../components/verification/shared';
 
 // The four detail types shown in the reference design — a subset of the
@@ -84,6 +86,7 @@ export default function ValidationPage() {
   const { tickets, loading: loadingTickets, refresh: refreshTickets } = useServiceTickets(allServiceKeys);
   const [checkingId, setCheckingId] = useState<string | null>(null);
   const [ticketSearch, setTicketSearch] = useState('');
+  const [verifyTicket, setVerifyTicket] = useState<ServiceTicket | null>(null);
 
   async function checkTicketRow(ticketId: string | null) {
     if (!ticketId) return;
@@ -297,6 +300,7 @@ export default function ValidationPage() {
             loading={loadingTickets}
             checkingId={checkingId}
             onCheck={checkTicketRow}
+            onVerifyNin={setVerifyTicket}
             search={ticketSearch}
             onSearchChange={setTicketSearch}
             serviceLabel={(t) => DETAILS.find((d) => d.serviceKey === t.service)?.label ?? 'Validation'}
@@ -328,6 +332,7 @@ export default function ValidationPage() {
       )}
 
       <PinConfirmDialog open={showPin} onClose={() => setShowPin(false)} onVerified={submit} />
+      {verifyTicket && <NinResultVerification key={verifyTicket.transaction_id} ticket={verifyTicket} onClose={() => setVerifyTicket(null)} />}
     </AppShell>
   );
 }

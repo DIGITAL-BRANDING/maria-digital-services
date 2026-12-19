@@ -1804,12 +1804,18 @@ export type ServiceTicketEntry = {
   updated_at: string;
 };
 
-function ipeResultNin(response: unknown): string | null {
-  const structured = findResponseValue(response, ['new_nin', 'newnin', 'new nin']) ?? findResponseValue(response, ['nin']);
-  if (structured && /^\d{11}$/.test(structured)) return structured;
+function resultNinFromResponse(response: unknown): string | null {
+  const explicit = findResponseValue(response, ['new_nin', 'newnin', 'new nin', 'personalized_nin']);
+  if (explicit && /^\d{11}$/.test(explicit)) return explicit;
   const findLabeledNin = (value: unknown): string | null => {
     if (typeof value === 'string') return value.match(/\bnew\s*nin\s*[:=-]?\s*(\d{11})(?!\d)/i)?.[1] ?? null;
     if (!value || typeof value !== 'object') return null;
+    for (const [key, child] of Object.entries(value)) {
+      if (/^(new_?nin|nin|nin_number|personalized_nin)$/i.test(key)) {
+        const candidate = String(child).trim();
+        if (/^\d{11}$/.test(candidate)) return candidate;
+      }
+    }
     for (const child of Object.values(value)) {
       const found = findLabeledNin(child);
       if (found) return found;
@@ -1884,6 +1890,12 @@ export async function listServiceTickets(userId: string, services: string | stri
       const metadata = transaction.metadata as Record<string, unknown> | null;
       const pii = openPII<Record<string, unknown> & { tracking_id?: string; nin?: string; email?: string }>(metadata?.pii);
       const manualDispatchRequired = metadata?.manual_dispatch_required === true;
+      const service = String(metadata?.service ?? '');
+      const completed = transaction.status === TransactionStatus.SUCCESS;
+      const resultNin = completed && (service === 'IPE_CLEARANCE' || service === 'NIN_PERSONALIZATION')
+        ? resultNinFromResponse(pii?.response) ?? resultNinFromResponse(metadata?.progress_notes)
+        : completed && service.startsWith('NIN_VALIDATION_') && typeof pii?.nin === 'string' && /^\d{11}$/.test(pii.nin)
+          ? pii.nin : null;
       return {
         transaction_id: transaction.id,
         reference: transaction.reference,
@@ -1896,8 +1908,7 @@ export async function listServiceTickets(userId: string, services: string | stri
         amount: koboToNaira(transaction.amountKobo),
         tracking_id: typeof pii?.tracking_id === 'string' ? pii.tracking_id : null,
         nin: typeof pii?.nin === 'string' ? pii.nin : null,
-        result_nin: metadata?.service === 'IPE_CLEARANCE' && transaction.status === TransactionStatus.SUCCESS
-          ? ipeResultNin(pii?.response) ?? ipeResultNin(metadata?.progress_notes) : null,
+        result_nin: resultNin,
         email: typeof pii?.email === 'string' ? pii.email : null,
         has_document: Boolean(asyncArtifact(pii, [
           'pdf_base64', 'certificate_pdf_base64', 'attestation_pdf_base64',
