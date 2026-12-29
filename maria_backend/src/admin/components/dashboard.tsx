@@ -120,6 +120,12 @@ const quickLinks: QuickLink[] = [
     icon: 'Repeat'
   },
   {
+    label: 'Providers',
+    description: 'K-Tech API accounts, environment status & record counts',
+    href: `${ADMIN_ROOT_PATH}/providers`,
+    icon: 'Server'
+  },
+  {
     label: 'K-Tech Solutions Wallet',
     description: 'Check live balance or get K-Tech funding instructions',
     href: `${ADMIN_ROOT_PATH}/provider-ledger?provider=ktech`,

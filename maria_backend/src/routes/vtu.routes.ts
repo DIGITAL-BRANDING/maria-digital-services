@@ -284,7 +284,14 @@ vtuRoutes.post('/data/purchase', async (req, res) => {
     amount: plan.amount,
     type: TransactionType.DATA_PURCHASE,
     description: `${plan.name} data purchase for ${body.phone}`,
-    metadata: { ...metadataBody, amount: plan.amount, plan_name: plan.name, validity: plan.validity, provider },
+    metadata: {
+      ...metadataBody,
+      amount: plan.amount,
+      plan_name: plan.name,
+      validity: plan.validity,
+      provider,
+      ...(provider === 'ktech' ? { provider_account: 'ktech_verifications' } : {})
+    },
     idempotencyKey: idempotencyKeyFrom(req),
     provider,
     // What this plan cost us according to our last pricing sync
@@ -329,7 +336,7 @@ vtuRoutes.post('/airtime/purchase', async (req, res) => {
     amount: body.amount,
     type: TransactionType.AIRTIME_PURCHASE,
     description: `Airtime purchase for ${body.phone}`,
-    metadata: { ...metadataBody, provider },
+    metadata: { ...metadataBody, provider, ...(provider === 'ktech' ? { provider_account: 'ktech_verifications' } : {}) },
     // No `costKobo` here on purpose - unlike data plans, airtime has no
     // pricing-config table to estimate from (neither provider quotes a
     // fixed discount rate up front). Our real cost is only knowable from

@@ -23,12 +23,17 @@ import { ktechService, ktechPersonalizationService, ktechNinService, ktechBvnSer
 import { hubbuService } from './hubbu.service.js';
 import { flagPendingReconciliation } from './provider-reconciliation.service.js';
 import { decryptCacPII } from './cac.service.js';
+import { ktechAccountForService } from './provider-accounts.service.js';
 
 type IdentityProvider = 'techhub' | 'ktech' | 'hubbu';
 async function providerForService(service: VerificationServiceKey): Promise<IdentityProvider> {
   const row = await getOrCreateVerificationPricingRow(service);
   const value = row.provider.toLowerCase();
   return value === 'hubbu' || value === 'ktech' ? value : 'techhub';
+}
+
+function providerAccountMetadata(service: string, provider: string) {
+  return provider === 'ktech' ? { provider_account: ktechAccountForService(service) } : {};
 }
 async function asyncProviderForService(service: VerificationServiceKey): Promise<'techhub' | 'ktech'> {
   const provider = await providerForService(service);
@@ -365,6 +370,7 @@ async function purchaseSlip(params: {
     description: params.description,
     metadata: {
       service: params.service,
+      ...providerAccountMetadata(params.service, params.provider),
       ...params.operational,
       unit_price: price.unitPrice,
       pii: sealPII(params.pii)
@@ -443,6 +449,7 @@ async function purchaseSlip(params: {
           provider: params.provider,
           metadata: {
             service: params.service,
+            ...providerAccountMetadata(params.service, params.provider),
             ...params.operational,
             unit_price: price.unitPrice,
             pii: mergeSealedPII(existingMetadata?.pii, {
@@ -838,6 +845,7 @@ async function submitAsyncService(params: {
     description: params.description,
     metadata: {
       service: params.service,
+      ...providerAccountMetadata(params.service, params.provider),
       ...params.operational,
       unit_price: price.unitPrice,
       pii: sealPII(params.pii)
@@ -877,6 +885,7 @@ async function submitAsyncService(params: {
         providerRef: manualTicketId,
         metadata: {
           service: params.service,
+          ...providerAccountMetadata(params.service, params.provider),
           ...params.operational,
           unit_price: price.unitPrice,
           ticket_id: manualTicketId,
@@ -913,6 +922,7 @@ async function submitAsyncService(params: {
       providerRef: result.ticketId,
       metadata: {
         service: params.service,
+        ...providerAccountMetadata(params.service, params.provider),
         ...params.operational,
         unit_price: price.unitPrice,
         ticket_id: result.ticketId,
@@ -1808,7 +1818,7 @@ function resultNinFromResponse(response: unknown): string | null {
   const explicit = findResponseValue(response, ['new_nin', 'newnin', 'new nin', 'personalized_nin']);
   if (explicit && /^\d{11}$/.test(explicit)) return explicit;
   const findLabeledNin = (value: unknown): string | null => {
-    if (typeof value === 'string') return value.match(/\bnew\s*nin\s*[:=-]?\s*(\d{11})(?!\d)/i)?.[1] ?? null;
+    if (typeof value === 'string') return value.match(/\b(?:new\s*)?nin(?:\s*(?:number|no\.?))?\s*[:=-]\s*(\d{11})(?!\d)/i)?.[1] ?? null;
     if (!value || typeof value !== 'object') return null;
     for (const [key, child] of Object.entries(value)) {
       if (/^(new_?nin|nin|nin_number|personalized_nin)$/i.test(key)) {
@@ -1893,7 +1903,7 @@ export async function listServiceTickets(userId: string, services: string | stri
       const service = String(metadata?.service ?? '');
       const completed = transaction.status === TransactionStatus.SUCCESS;
       const resultNin = completed && (service === 'IPE_CLEARANCE' || service === 'NIN_PERSONALIZATION')
-        ? resultNinFromResponse(pii?.response) ?? resultNinFromResponse(metadata?.progress_notes)
+        ? resultNinFromResponse(pii?.response) ?? resultNinFromResponse(pii?.check_raw) ?? resultNinFromResponse(metadata?.progress_notes)
         : completed && service.startsWith('NIN_VALIDATION_') && typeof pii?.nin === 'string' && /^\d{11}$/.test(pii.nin)
           ? pii.nin : null;
       return {
@@ -2071,6 +2081,7 @@ export async function manuallyDispatchPendingTicketToKtech(transactionId: string
       providerRef: result.ticketId,
       metadata: {
         ...metadata,
+        ...providerAccountMetadata(service, 'ktech'),
         provider: dispatchProvider,
         ticket_id: result.ticketId,
         manual_dispatch_required: false,
@@ -2148,7 +2159,7 @@ export async function manuallyDispatchPendingTinToKtech(transactionId: string) {
     data: {
       provider: 'ktech', providerRef: result.reference,
       metadata: {
-        ...metadata, provider: 'ktech', provider_ref: result.reference,
+        ...metadata, ...providerAccountMetadata(typeof metadata?.service === 'string' ? metadata.service : 'TIN_INDIVIDUAL', 'ktech'), provider: 'ktech', provider_ref: result.reference,
         manual_provider_dispatch: { provider: 'ktech', attempted_at: dispatchedAt, dispatched_at: dispatchedAt },
         pii: mergeSealedPII(metadata?.pii, { submit_raw: result.raw })
       } as Prisma.InputJsonValue
@@ -2206,7 +2217,7 @@ export async function manuallyDispatchPendingCacToKtech(transactionId: string) {
     where: { id: transaction.id },
     data: {
       provider: 'ktech', providerRef: result.ticketId,
-      metadata: { ...metadata, ticket_id: result.ticketId, provider_reference: result.ticketId,
+      metadata: { ...metadata, ...providerAccountMetadata(`CAC_${cacType.toUpperCase()}`, 'ktech'), ticket_id: result.ticketId, provider_reference: result.ticketId,
         pii: mergeSealedPII(metadata?.pii, { submit_raw: result.raw }) } as Prisma.InputJsonValue
     }
   });
