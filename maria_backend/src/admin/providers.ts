@@ -26,35 +26,30 @@ function requireFinanceOrSuper(req: Request) {
   return admin && admin.role !== 'SUPPORT' ? admin : null;
 }
 
-function accountWhere(account: KtechProviderAccount, status?: TransactionStatus): Prisma.TransactionWhereInput {
-  const definition = KTECH_ACCOUNT_SERVICES[account];
-  const clauses: Prisma.TransactionWhereInput[] = [
-    { metadata: { path: ['provider_account'], equals: account } },
-    {
-      AND: [
-        { provider: { in: ['ktech', 'ktech_dispatching'] } },
-        { OR: definition.services.map((service) => ({ metadata: { path: ['service'], equals: service } })) }
-      ]
-    }
-  ];
-  return {
-    AND: [
-      { OR: clauses },
-      ...(status ? [{ status } as Prisma.TransactionWhereInput] : [])
-    ]
-  };
-}
-
 async function loadProviders(): Promise<ProviderSummary[]> {
   const configured = ktechProviderAccountStatus();
   return Promise.all(configured.map(async (provider) => {
-    const statuses = [TransactionStatus.PENDING, TransactionStatus.SUCCESS, TransactionStatus.FAILED, TransactionStatus.REVERSED] as const;
-    const [total, pending, success, failed] = await Promise.all([
-      prisma.transaction.count({ where: accountWhere(provider.id) }),
-      prisma.transaction.count({ where: accountWhere(provider.id, statuses[0]) }),
-      prisma.transaction.count({ where: accountWhere(provider.id, statuses[1]) }),
-      prisma.transaction.count({ where: { AND: [accountWhere(provider.id), { status: { in: [statuses[2], statuses[3]] } }] } })
-    ]);
+    // Count in one parameterized PostgreSQL query. Using JSONB operators here
+    // keeps this independent from Prisma's JSON path filter translation, which
+    // can vary by Prisma client version even though the stored metadata is the
+    // same JSONB shape.
+    const rows = await prisma.$queryRaw<Array<{ status: TransactionStatus; count: bigint }>>(Prisma.sql`
+      SELECT "status", COUNT(*)::bigint AS "count"
+      FROM "Transaction"
+      WHERE (
+        "metadata" ->> 'provider_account' = ${provider.id}
+        OR (
+          "provider" IN ('ktech', 'ktech_dispatching')
+          AND "metadata" ->> 'service' IN (${Prisma.join(KTECH_ACCOUNT_SERVICES[provider.id].services)})
+        )
+      )
+      GROUP BY "status"
+    `);
+    const counts = new Map(rows.map((row) => [row.status, Number(row.count)]));
+    const total = [...counts.values()].reduce((sum, count) => sum + count, 0);
+    const pending = counts.get(TransactionStatus.PENDING) ?? 0;
+    const success = counts.get(TransactionStatus.SUCCESS) ?? 0;
+    const failed = (counts.get(TransactionStatus.FAILED) ?? 0) + (counts.get(TransactionStatus.REVERSED) ?? 0);
     return {
       id: provider.id,
       label: provider.label,
