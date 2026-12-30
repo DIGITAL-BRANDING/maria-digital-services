@@ -537,6 +537,18 @@ model ProviderBalanceStatus {
   lowBalanceAlertSentAt DateTime?
 }
 
+/// Admin-visible snapshots for the isolated K-Tech partner accounts. Stores
+/// only the provider's reported balance and funding instructions; API keys
+/// are never persisted here.
+model ProviderAccountSnapshot {
+  providerAccount String   @id
+  balance         Float?
+  fundingDetails  Json?
+  subscriptionPlan Json?
+  subscriptionCheckout Json?
+  updatedAt       DateTime @updatedAt
+}
+
 enum ProviderLedgerEntryType {
   /// Automatic - recorded whenever a customer purchase actually consumes our
   /// balance at this provider (Transaction.costKobo becomes known).

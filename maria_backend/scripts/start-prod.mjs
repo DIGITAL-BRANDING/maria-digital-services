@@ -1,7 +1,10 @@
 import { spawn } from 'node:child_process';
 
 const runMigrationsOnStart = process.env.RUN_MIGRATIONS_ON_START === 'true';
-const migrationTimeoutMs = Number(process.env.MIGRATION_TIMEOUT_MS ?? 45_000);
+// Index builds on a large production Transaction table can legitimately take
+// longer than the old 45-second default. Keep the one-off migration deploy
+// alive long enough to finish instead of killing Prisma during startup.
+const migrationTimeoutMs = Number(process.env.MIGRATION_TIMEOUT_MS ?? 900_000);
 
 function run(command, args, timeoutMs) {
   return new Promise((resolve, reject) => {

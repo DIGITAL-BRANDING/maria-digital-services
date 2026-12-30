@@ -141,6 +141,90 @@ export class KtechService {
     this.apiKey();
   }
 
+  /** Wallet endpoints shared by K-Tech accounts. The account-specific API key
+   * is selected by this service instance, so NIN and verification wallets do
+   * not accidentally read or fund the VTU wallet. */
+  async getPartnerWalletBalance(): Promise<{ balance: number | null; raw: unknown }> {
+    let response: Response;
+    try {
+      response = await fetch(`${this.baseUrl()}/wallet/balance`, {
+        headers: { 'X-API-Key': this.apiKey() },
+        signal: AbortSignal.timeout(20_000)
+      });
+    } catch (error) {
+      throw new ApiError(502, 'Could not reach the K-Tech account. Try again shortly.', 'KTECH_WALLET_UNAVAILABLE');
+    }
+    const body = (await response.json().catch(() => ({}))) as KtechResponse;
+    if (!response.ok || body.status === false) {
+      throw new ApiError(502, body.message ?? 'K-Tech could not return this account balance.', 'KTECH_WALLET_BALANCE_FAILED');
+    }
+    const data = (body.data ?? {}) as Record<string, unknown>;
+    const rawBalance = data.balance ?? data.wallet_balance;
+    const balance = typeof rawBalance === 'number' ? rawBalance : typeof rawBalance === 'string' ? Number(rawBalance) : NaN;
+    return { balance: Number.isFinite(balance) ? balance : null, raw: body };
+  }
+
+  async createPartnerFundingAccount(idempotencyKey: string): Promise<Record<string, unknown>> {
+    let response: Response;
+    try {
+      response = await fetch(`${this.baseUrl()}/wallet/funding-account`, {
+        method: 'POST',
+        headers: { 'X-API-Key': this.apiKey(), 'Content-Type': 'application/json', 'Idempotency-Key': idempotencyKey },
+        body: '{}',
+        signal: AbortSignal.timeout(30_000)
+      });
+    } catch {
+      throw new ApiError(502, 'Could not reach K-Tech to create funding instructions.', 'KTECH_FUNDING_UNAVAILABLE');
+    }
+    const body = (await response.json().catch(() => ({}))) as KtechResponse;
+    if (!response.ok || body.status !== true) {
+      throw new ApiError(502, body.message ?? 'K-Tech could not create funding instructions.', 'KTECH_FUNDING_FAILED');
+    }
+    return (body.data ?? {}) as Record<string, unknown>;
+  }
+
+  private async requestNinSubscription(
+    method: 'GET' | 'POST',
+    path: string,
+    options: { body?: Record<string, unknown>; idempotencyKey?: string } = {}
+  ): Promise<Record<string, unknown>> {
+    let response: Response;
+    try {
+      response = await fetch(`${this.baseUrl()}${path}`, {
+        method,
+        headers: {
+          'X-API-Key': this.apiKey(),
+          ...(options.body ? { 'Content-Type': 'application/json' } : {}),
+          ...(options.idempotencyKey ? { 'Idempotency-Key': options.idempotencyKey } : {})
+        },
+        ...(options.body ? { body: JSON.stringify(options.body) } : {}),
+        signal: AbortSignal.timeout(30_000)
+      });
+    } catch {
+      throw new ApiError(502, 'Could not reach the NIMC Aggregator API. Try again shortly.', 'KTECH_SUBSCRIPTION_UNAVAILABLE');
+    }
+    const body = (await response.json().catch(() => ({}))) as Record<string, unknown>;
+    if (!response.ok || body.status === false) {
+      const message = typeof body.message === 'string' ? body.message : 'NIMC Aggregator API request failed.';
+      throw new ApiError(502, message, 'KTECH_SUBSCRIPTION_REQUEST_FAILED');
+    }
+    return body;
+  }
+
+  getNinSubscriptionPlan() {
+    return this.requestNinSubscription('GET', '/subscriptions');
+  }
+
+  createNinSubscriptionCheckout(idempotencyKey: string) {
+    // The provider assigns the configured plan to this account. The request
+    // body must remain empty; do not send a plan_id.
+    return this.requestNinSubscription('POST', '/subscriptions/checkout', { body: {}, idempotencyKey });
+  }
+
+  checkNinSubscriptionPayment(reference: string) {
+    return this.requestNinSubscription('GET', `/subscriptions/checkout/${encodeURIComponent(reference)}`);
+  }
+
   async ninByNin(nin: string, tier: KtechNinSlipTier, idempotencyKey: string) {
     return this.postSlip('/verification/nin/by-nin', { nin, tier }, idempotencyKey);
   }
