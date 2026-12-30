@@ -19,11 +19,11 @@ import {
   type TechhubSlipTier,
   type TechhubSlipResult
 } from './techhub.service.js';
-import { ktechService, ktechPersonalizationService, ktechNinService, ktechBvnService, ktechIpeService, ktechValidationService, type KtechNinSlipTier } from './ktech.service.js';
+import { ktechService, ktechPersonalizationService, ktechNinService, ktechNinFallbackService, ktechBvnService, ktechIpeService, ktechValidationService, type KtechNinSlipTier } from './ktech.service.js';
 import { hubbuService } from './hubbu.service.js';
 import { flagPendingReconciliation } from './provider-reconciliation.service.js';
 import { decryptCacPII } from './cac.service.js';
-import { ktechAccountForService } from './provider-accounts.service.js';
+import { ktechAccountForService, type KtechProviderAccount } from './provider-accounts.service.js';
 
 type IdentityProvider = 'techhub' | 'ktech' | 'hubbu';
 async function providerForService(service: VerificationServiceKey): Promise<IdentityProvider> {
@@ -32,8 +32,8 @@ async function providerForService(service: VerificationServiceKey): Promise<Iden
   return value === 'hubbu' || value === 'ktech' ? value : 'techhub';
 }
 
-function providerAccountMetadata(service: string, provider: string) {
-  return provider === 'ktech' ? { provider_account: ktechAccountForService(service) } : {};
+function providerAccountMetadata(service: string, provider: string, account?: KtechProviderAccount) {
+  return provider === 'ktech' ? { provider_account: account ?? ktechAccountForService(service) } : {};
 }
 async function asyncProviderForService(service: VerificationServiceKey): Promise<'techhub' | 'ktech'> {
   const provider = await providerForService(service);
@@ -351,7 +351,7 @@ async function purchaseSlip(params: {
   operational: Record<string, unknown>;
   pii: Record<string, unknown>;
   idempotencyKey?: string;
-  call: (reference: string) => Promise<TechhubSlipResult>;
+  call: (reference: string) => Promise<TechhubSlipResult & { selectedProvider?: IdentityProvider; selectedAccount?: KtechProviderAccount }>;
   /**
    * Debit, then return right away while the provider call finishes in the
    * background (the customer polls GET /verification/slip/:reference). Without
@@ -413,9 +413,13 @@ async function purchaseSlip(params: {
 
   const settle = async (): Promise<SlipPurchaseResult> => {
     const providerStartedAt = Date.now();
-    let provider: TechhubSlipResult;
+    let provider: TechhubSlipResult & { selectedProvider?: IdentityProvider; selectedAccount?: KtechProviderAccount };
+    let actualProvider = params.provider;
+    let actualAccount = params.provider === 'ktech' ? ktechAccountForService(params.service) : undefined;
     try {
       provider = await params.call(debit.reference);
+      actualProvider = provider.selectedProvider ?? params.provider;
+      actualAccount = provider.selectedAccount ?? (actualProvider === 'ktech' ? ktechAccountForService(params.service) : undefined);
     } catch (error) {
       console.error('[slip] instant provider call threw', { service: params.service, provider: params.provider, reference: debit.reference, error });
       provider = {
@@ -446,10 +450,10 @@ async function purchaseSlip(params: {
         where: { id: debit.transaction.id },
         data: {
           status: TransactionStatus.SUCCESS,
-          provider: params.provider,
+          provider: actualProvider,
           metadata: {
             service: params.service,
-            ...providerAccountMetadata(params.service, params.provider),
+            ...providerAccountMetadata(params.service, actualProvider, actualAccount),
             ...params.operational,
             unit_price: price.unitPrice,
             pii: mergeSealedPII(existingMetadata?.pii, {
@@ -468,7 +472,7 @@ async function purchaseSlip(params: {
       // price.providerCostKobo above - no balance-delta correction available
       // or needed (unlike Alrahuz data/airtime).
       await recordProviderDebit({
-        provider: params.provider,
+        provider: actualProvider,
         amountKobo: price.providerCostKobo,
         relatedTransactionId: debit.transaction.id,
         description: params.description
@@ -494,7 +498,19 @@ async function purchaseSlip(params: {
       // the customer's charge held for manual reconciliation when the provider
       // times out or gives an unreadable response; close and refund it.
       const reason = provider.message || 'The provider did not confirm this instant verification.';
-      let settled = await failAndRefundInstantVerification(debit.transaction, reason);
+      const refundTarget = actualAccount
+        ? await prisma.transaction.update({
+            where: { id: debit.transaction.id },
+            data: {
+              provider: actualProvider,
+              metadata: {
+                ...((debit.transaction.metadata as Record<string, unknown> | null) ?? {}),
+                provider_account: actualAccount
+              } as Prisma.InputJsonValue
+            }
+          })
+        : debit.transaction;
+      let settled = await failAndRefundInstantVerification(refundTarget, reason);
       let current = settled ? null : await prisma.transaction.findUnique({ where: { id: debit.transaction.id } });
       if (current?.status === TransactionStatus.PENDING) {
         settled = await failAndRefundInstantVerification(current, reason);
@@ -524,11 +540,12 @@ async function purchaseSlip(params: {
       where: { id: debit.transaction.id },
       data: {
         status: TransactionStatus.FAILED,
-        provider: params.provider,
+        provider: actualProvider,
         // Keep the provider's own reason so the polling endpoint can show the
         // customer WHY it failed (e.g. "NIN not found"), not a generic message.
         metadata: {
           ...((debit.transaction.metadata as Record<string, unknown> | null) ?? {}),
+          ...(actualAccount ? { provider_account: actualAccount } : {}),
           failure_message: String(provider.message ?? '').slice(0, 300)
         } as Prisma.InputJsonValue
       }
@@ -673,12 +690,42 @@ const BVN_SLIP_SERVICE_BY_TIER: Record<TechhubBvnTier, VerificationServiceKey> =
   standard: 'BVN_SLIP_STANDARD'
 };
 
+function providerReportedInsufficientBalance(result: TechhubSlipResult) {
+  const evidence = `${result.message ?? ''} ${JSON.stringify(result.raw ?? {})}`;
+  return /insufficient.{0,30}balance|balance.{0,30}insufficient|low.{0,20}balance|wallet.{0,30}(?:empty|low|insufficient)/i.test(evidence);
+}
+
+async function nimcFirstWithKtechFallback(
+  reference: string,
+  submitToNimc: (reference: string) => Promise<TechhubSlipResult>,
+  submitToKtech: (reference: string) => Promise<TechhubSlipResult>
+): Promise<TechhubSlipResult & { selectedProvider: IdentityProvider; selectedAccount: KtechProviderAccount }> {
+  const nimc = await submitToNimc(reference);
+  if (nimc.ok || nimc.ambiguous || !providerReportedInsufficientBalance(nimc)) {
+    return { ...nimc, selectedProvider: 'ktech', selectedAccount: 'nimc_aggregator_api' };
+  }
+
+  console.warn('[verification-fallback] NIMC Aggregator reported insufficient balance; trying K-Tech Verifications', { reference });
+  try {
+    ktechNinFallbackService.assertConfigured();
+    return { ...(await submitToKtech(reference)), selectedProvider: 'ktech', selectedAccount: 'ktech_verifications' };
+  } catch (error) {
+    return {
+      ok: false,
+      ambiguous: false,
+      message: 'The NIMC Aggregator account has insufficient balance, and the K-Tech fallback account is not configured.',
+      raw: { nimc_response: nimc.raw, fallback_error: error instanceof Error ? error.message : String(error) },
+      selectedProvider: 'ktech',
+      selectedAccount: 'nimc_aggregator_api'
+    };
+  }
+}
+
 export async function purchaseNinByNin(params: { userId: string; nin: string; tier: KtechNinSlipTier; idempotencyKey?: string; background?: boolean }) {
-  // Personal Information uses its dedicated K-Tech endpoint; its provider is
-  // selected in the same admin routing table as the other NIN-by-NIN slips.
-  const provider: IdentityProvider = await providerForService(NIN_SLIP_SERVICE_BY_TIER[params.tier]);
-  if (provider === 'ktech') ktechNinService.assertConfigured();
-  if (provider === 'hubbu') hubbuService.assertConfigured();
+  // NIMC Aggregator is primary; K-Tech Verifications is used only when NIMC
+  // explicitly rejects the request for insufficient balance.
+  const provider: IdentityProvider = 'ktech';
+  ktechNinService.assertConfigured();
   return purchaseSlip({
     userId: params.userId,
     service: NIN_SLIP_SERVICE_BY_TIER[params.tier],
@@ -689,13 +736,15 @@ export async function purchaseNinByNin(params: { userId: string; nin: string; ti
     pii: { nin: params.nin },
     idempotencyKey: params.idempotencyKey,
     background: params.background,
-    call: (reference) => params.tier === 'information'
-      ? ktechNinService.ninPersonalInformation({ nin: params.nin }, reference)
-      : provider === 'ktech'
-        ? ktechNinService.ninByNin(params.nin, params.tier, reference)
-        : provider === 'hubbu'
-          ? hubbuService.ninByNin(params.nin, params.tier)
-          : techhubService.ninByNin(params.nin, params.tier)
+    call: (reference) => nimcFirstWithKtechFallback(
+      reference,
+      (key) => params.tier === 'information'
+        ? ktechNinService.ninPersonalInformation({ nin: params.nin }, key)
+        : ktechNinService.ninByNin(params.nin, params.tier, key),
+      (key) => params.tier === 'information'
+        ? ktechNinFallbackService.ninPersonalInformation({ nin: params.nin }, key)
+        : ktechNinFallbackService.ninByNin(params.nin, params.tier, key)
+    )
   });
 }
 
@@ -707,9 +756,8 @@ export async function purchaseNinByPhone(params: {
   background?: boolean;
 }) {
   const service = NIN_PHONE_SLIP_SERVICE_BY_TIER[params.tier];
-  const provider: IdentityProvider = await providerForService(service);
-  if (provider === 'ktech') ktechNinService.assertConfigured();
-  else if (provider === 'hubbu') hubbuService.assertConfigured();
+  const provider: IdentityProvider = 'ktech';
+  ktechNinService.assertConfigured();
   return purchaseSlip({
     userId: params.userId,
     service,
@@ -720,16 +768,15 @@ export async function purchaseNinByPhone(params: {
     pii: { phone: params.phone },
     idempotencyKey: params.idempotencyKey,
     background: params.background,
-    call: (reference) =>
-      params.tier === 'information'
-        ? ktechNinService.ninPersonalInformation({ phone: params.phone }, reference)
-        : provider === 'ktech'
-        ? ktechNinService.ninByPhone(params.phone, params.tier, reference)
-        : provider === 'hubbu'
-        ? hubbuService.ninByPhone(params.phone, params.tier, reference)
-          : params.tier === 'vnin'
-            ? Promise.resolve({ ok: false, ambiguous: false, message: 'Techhub does not support VNIN by phone.', raw: null })
-            : techhubService.ninByPhone(params.phone, params.tier)
+    call: (reference) => nimcFirstWithKtechFallback(
+      reference,
+      (key) => params.tier === 'information'
+        ? ktechNinService.ninPersonalInformation({ phone: params.phone }, key)
+        : ktechNinService.ninByPhone(params.phone, params.tier, key),
+      (key) => params.tier === 'information'
+        ? ktechNinFallbackService.ninPersonalInformation({ phone: params.phone }, key)
+        : ktechNinFallbackService.ninByPhone(params.phone, params.tier, key)
+    )
   });
 }
 
@@ -2014,9 +2061,9 @@ export async function manuallyDispatchPendingTicketToKtech(transactionId: string
         : service === 'IPE_CLEARANCE' ? ktechIpeService : ktechService).assertConfigured();
     }
   } catch {
-    const keyName = service === 'BVN_RETRIEVAL' ? 'KTECH_BVN_API_KEY'
-      : service === 'NIN_PERSONALIZATION' ? 'KTECH_PERSONALIZATION_API_KEY'
-        : service === 'IPE_CLEARANCE' ? 'KTECH_IPE_API_KEY' : 'KTECH_VALIDATION_API_KEY';
+    const keyName = service === 'BVN_RETRIEVAL' ? 'KTECH_VERIFICATIONS_BVN_API_KEY'
+      : service === 'NIN_PERSONALIZATION' ? 'KTECH_VERIFICATIONS_PERSONALIZATION_API_KEY'
+        : service === 'IPE_CLEARANCE' ? 'NIMC_AGGREGATOR_IPE_API_KEY' : 'NIMC_AGGREGATOR_VALIDATION_API_KEY';
     return { ok: false as const, message: `K-Tech is not configured. Check ${keyName}.` };
   }
 
@@ -2132,7 +2179,7 @@ export async function manuallyDispatchPendingTinToKtech(transactionId: string) {
   }
 
   try { ktechService.assertConfigured(); }
-  catch { return { ok: false as const, message: 'K-Tech is not configured. Check KTECH_ASYNC_API_KEY.' }; }
+  catch { return { ok: false as const, message: 'K-Tech is not configured. Check KTECH_VERIFICATIONS_ASYNC_API_KEY.' }; }
 
   const claimed = await prisma.transaction.updateMany({
     where: { id: transaction.id, status: TransactionStatus.PENDING, provider: null, providerRef: null },
@@ -2181,7 +2228,7 @@ export async function manuallyDispatchPendingCacToKtech(transactionId: string) {
   const cacType = typeof metadata?.cac_type === 'string' ? metadata.cac_type : undefined;
   if (!pii || !cacType || !pii.proposed_name_1) return { ok: false as const, message: 'CAC request details are unavailable.' };
   try { ktechService.assertConfigured(); }
-  catch { return { ok: false as const, message: 'K-Tech is not configured. Check KTECH_ASYNC_API_KEY.' }; }
+  catch { return { ok: false as const, message: 'K-Tech is not configured. Check KTECH_VERIFICATIONS_ASYNC_API_KEY.' }; }
 
   const claimed = await prisma.transaction.updateMany({
     where: { id: transaction.id, status: TransactionStatus.PENDING, provider: null, providerRef: null },

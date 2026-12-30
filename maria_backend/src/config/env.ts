@@ -87,7 +87,17 @@ const EnvSchema = z.object({
   // read fresh on every request - see ktech.service.ts). The base URL below
   // points to K-Tech's current production API.
   KTECH_BASE_URL: z.string().url().default('https://k-tech.com.ng/api/v1'),
-  // Dedicated K-Tech partner accounts. Keep keys isolated by service family.
+  // Explicit partner account prefixes make Railway credentials easy to
+  // distinguish. Legacy KTECH_* names remain supported during migration.
+  NIMC_AGGREGATOR_NIN_API_KEY: z.string().optional(),
+  NIMC_AGGREGATOR_IPE_API_KEY: z.string().optional(),
+  NIMC_AGGREGATOR_VALIDATION_API_KEY: z.string().optional(),
+  KTECH_VERIFICATIONS_NIN_API_KEY: z.string().optional(),
+  KTECH_VERIFICATIONS_PERSONALIZATION_API_KEY: z.string().optional(),
+  KTECH_VERIFICATIONS_BVN_API_KEY: z.string().optional(),
+  KTECH_VERIFICATIONS_ASYNC_API_KEY: z.string().optional(),
+  KTECH_VERIFICATIONS_VTU_API_KEY: z.string().optional(),
+  // Legacy dedicated K-Tech partner-account keys.
   KTECH_API_KEY: z.string().optional(),
   KTECH_NIN_API_KEY: z.string().optional(),
   KTECH_BVN_API_KEY: z.string().optional(),
