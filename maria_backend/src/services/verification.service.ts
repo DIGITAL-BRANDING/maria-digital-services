@@ -2054,8 +2054,11 @@ export async function manuallyDispatchPendingTicketToKtech(transactionId: string
   const nin = typeof pii.nin === 'string' ? pii.nin : undefined;
   const trackingId = typeof pii.tracking_id === 'string' ? pii.tracking_id : undefined;
   const requestedAccount = metadata?.provider_account;
-  const dispatchAccount: KtechProviderAccount = requestedAccount === 'nimc_aggregator_api' || requestedAccount === 'ktech_verifications'
-    ? requestedAccount : ktechAccountForService(service);
+  const followsAdminAccountChoice = service.startsWith('NIN_VALIDATION_') || service === 'NIN_PERSONALIZATION' || service === 'IPE_CLEARANCE';
+  const dispatchAccount: KtechProviderAccount = followsAdminAccountChoice
+    ? await activeNimcServiceAccount()
+    : requestedAccount === 'nimc_aggregator_api' || requestedAccount === 'ktech_verifications'
+      ? requestedAccount : ktechAccountForService(service);
   const dispatchProvider = service === 'NIN_DELINKING' ? 'techhub' : 'ktech';
   const jambFields = Object.fromEntries(
     ['registration_number', 'candidate_full_name', 'exam_year', 'email', 'phone_number', 'organization_name', 'approximate_staff', 'approximate_trainees', 'whatsapp_number']
@@ -2136,7 +2139,7 @@ export async function manuallyDispatchPendingTicketToKtech(transactionId: string
       data: {
         provider: null,
         providerRef: manualTicketId,
-        metadata: { ...metadata, ticket_id: manualTicketId, manual_dispatch_required: true,
+        metadata: { ...metadata, ...(followsAdminAccountChoice ? { provider_account: dispatchAccount } : {}), ticket_id: manualTicketId, manual_dispatch_required: true,
           provider_submit_failure: { provider: service === 'NIN_DELINKING' ? 'techhub' : 'ktech', failed_at: attempt.attempted_at, reason: failureText, insufficient_balance: insufficientBalance },
           manual_provider_dispatch: attempt } as Prisma.InputJsonValue
       }
