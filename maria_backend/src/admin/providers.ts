@@ -51,10 +51,11 @@ async function loadProviders(): Promise<ProviderSummary[]> {
   const configured = ktechProviderAccountStatus();
   const snapshots = await prisma.providerAccountSnapshot.findMany();
   const snapshotsByAccount = new Map(snapshots.map((snapshot) => [snapshot.providerAccount, snapshot]));
+  const pageRefreshedAt = new Date();
   return Promise.all(configured.map(async (provider) => {
     const recordSource = DISPLAY_RECORD_SOURCE[provider.id];
     const recordsSince = provider.id === 'nimc_aggregator_api'
-      ? subscriptionRecordsStart(snapshotsByAccount.get(provider.id)?.subscriptionCheckout)
+      ? pageRefreshedAt
       : null;
     // Count in one parameterized PostgreSQL query. Using JSONB operators here
     // keeps this independent from Prisma's JSON path filter translation, which
@@ -144,19 +145,6 @@ function subscriptionCheckoutFields(value: unknown) {
   };
 }
 
-function subscriptionRecordsStart(value: unknown): Date | null {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
-  const direct = (value as Record<string, unknown>).records_start_at;
-  if (typeof direct !== 'string' && !(direct instanceof Date)) return null;
-  const parsed = direct instanceof Date ? new Date(direct.getTime()) : new Date(direct);
-  return Number.isNaN(parsed.getTime()) ? null : parsed;
-}
-
-function subscriptionPaymentConfirmed(value: unknown) {
-  const status = subscriptionCheckoutFields(value).status.trim().toLowerCase().replace(/[\s-]+/g, '_');
-  return ['paid', 'success', 'successful', 'active', 'activated', 'completed', 'confirmed', 'settled'].includes(status);
-}
-
 function subscriptionCheckoutPanel(value: unknown) {
   const fields = subscriptionCheckoutFields(value);
   const amount = typeof fields.amount === 'number' || typeof fields.amount === 'string' ? Number(fields.amount) : NaN;
@@ -221,7 +209,7 @@ function renderPage(providers: ProviderSummary[], selectedAccount: 'nimc_aggrega
         <div class="metric"><span>Successful</span><b>${provider.success.toLocaleString('en-NG')}</b></div>
         <div class="metric"><span>Failed / reversed</span><b>${provider.failed.toLocaleString('en-NG')}</b></div>
       </div>
-      ${provider.id === 'nimc_aggregator_api' && provider.recordsSince ? `<p class="record-period">Records counted from the confirmed subscription on ${escapeHtml(provider.recordsSince.toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' }))}.</p>` : ''}
+      ${provider.id === 'nimc_aggregator_api' && provider.recordsSince ? `<p class="record-period">NIMC record counters reset on page refresh at ${escapeHtml(provider.recordsSince.toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' }))}.</p>` : ''}
       <div class="keys"><strong>Environment keys</strong><span>${provider.configuredKeys.length} of ${provider.configuredKeys.length + provider.missingKeys.length} configured</span>
         <div class="key-list">${[...provider.configuredKeys.map((key) => `<code class="key-ok">${escapeHtml(provider.id === 'nimc_aggregator_api' ? key.replace(/^KTECH_/, '') : key)} · configured</code>`), ...provider.missingKeys.map((key) => `<code class="key-missing">${escapeHtml(provider.id === 'nimc_aggregator_api' ? key.replace(/^KTECH_/, '') : key)} · missing</code>`)].join('')}</div>
       </div>
@@ -230,7 +218,7 @@ function renderPage(providers: ProviderSummary[], selectedAccount: 'nimc_aggrega
         <form method="post" action="/admin/providers/${provider.id}/refresh-balance"><button type="submit">Refresh balance</button></form>
         ${provider.id === 'ktech_verifications' ? '<form method="post" action="/admin/providers/ktech_verifications/funding-account"><button type="submit">Get / refresh funding account</button></form>' : ''}
       </section>
-      ${provider.id === 'nimc_aggregator_api' ? '<div class="info">The subscription plan already assigned to this account will be used. The business owner’s BVN is sent only to request the ZenithPay virtual account and is not saved here. Pay the exact amount shown, then check the payment reference below.</div>' : ''}
+      ${provider.id === 'nimc_aggregator_api' ? '<div class="info">The subscription plan already assigned to this account will be used. The business owner’s BVN is sent only to request the ZenithPay virtual account and is not saved here. Refreshing this page resets the displayed NIMC record counters to zero. Pay the exact amount shown, then check the payment reference below.</div>' : ''}
       ${provider.id === 'nimc_aggregator_api' ? `<section class="subscription-tools">
         <div class="subscription-actions">
           <form method="post" action="/admin/providers/nimc_aggregator_api/subscription-plan"><button type="submit">Refresh assigned subscription plan</button></form>
@@ -356,27 +344,15 @@ export function registerProvidersRoutes(router: Router) {
       const previousRecord = previous && typeof previous === 'object' && !Array.isArray(previous)
         ? previous as Record<string, unknown>
         : {};
-      const previousFields = subscriptionCheckoutFields(previous);
-      const alreadyStarted = subscriptionRecordsStart(previous) !== null;
       const checkout: Record<string, unknown> = Object.keys(previousRecord).length
         ? { ...previousRecord, last_status_check: status }
         : { last_status_check: status };
-      if (previousFields.reference === reference && subscriptionPaymentConfirmed(status) && !alreadyStarted) {
-        const confirmedAt = subscriptionCheckoutFields(status).confirmedAt;
-        const parsedConfirmedAt = confirmedAt ? new Date(confirmedAt) : null;
-        checkout.records_start_at = parsedConfirmedAt && !Number.isNaN(parsedConfirmedAt.getTime())
-          ? parsedConfirmedAt.toISOString()
-          : new Date().toISOString();
-      }
       await prisma.providerAccountSnapshot.upsert({
         where: { providerAccount: 'nimc_aggregator_api' },
         create: { providerAccount: 'nimc_aggregator_api', subscriptionCheckout: checkout as Prisma.InputJsonValue },
         update: { subscriptionCheckout: checkout as Prisma.InputJsonValue }
       });
-      const notice = checkout.records_start_at
-        ? 'Subscription+payment+confirmed+and+NIMC+records+counter+started'
-        : 'ZenithPay+subscription+payment+status+updated';
-      return res.redirect(`/admin/providers?notice=${notice}`);
+      return res.redirect('/admin/providers?notice=ZenithPay+subscription+payment+status+updated');
     } catch (error) {
       return res.redirect(`/admin/providers?error=${encodeURIComponent(error instanceof Error ? error.message : 'Could not check payment status')}`);
     }
