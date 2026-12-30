@@ -152,7 +152,7 @@ function subscriptionCheckoutPanel(value: unknown) {
     ['Payment reference', fields.reference],
     ['Status', fields.status],
     ['Account expiry', fields.expiresAt]
-  ].filter(([, item]) => Boolean(item));
+  ].filter((row): row is [string, string] => Boolean(row[1]));
   const details = rows.length
     ? `<div class="subscription-payment-grid">${rows.map(([label, item]) => `<div><span>${escapeHtml(label)}</span><b>${escapeHtml(item)}</b></div>`).join('')}</div>`
     : detailRows(value);
