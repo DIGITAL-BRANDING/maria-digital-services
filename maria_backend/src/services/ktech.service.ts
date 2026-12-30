@@ -250,10 +250,14 @@ export class KtechService {
     return this.requestNinSubscription('GET', '/subscriptions');
   }
 
-  createNinSubscriptionCheckout(idempotencyKey: string) {
-    // The provider assigns the configured plan to this account. The request
-    // body must remain empty; do not send a plan_id.
-    return this.requestNinSubscription('POST', '/subscriptions/checkout', { body: {}, idempotencyKey });
+  createNinSubscriptionCheckout(idempotencyKey: string, businessOwnerBvn: string) {
+    // K-Tech selects the assigned plan. For merchants without online checkout,
+    // its live response instructs us to provide the business owner's BVN so it
+    // can request the ZenithPay dedicated virtual account. Never send a plan ID.
+    return this.requestNinSubscription('POST', '/subscriptions/checkout', {
+      body: { bvn: businessOwnerBvn },
+      idempotencyKey
+    });
   }
 
   checkNinSubscriptionPayment(reference: string) {
