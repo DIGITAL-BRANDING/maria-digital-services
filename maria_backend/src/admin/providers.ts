@@ -27,6 +27,14 @@ type ProviderSummary = {
   subscriptionCheckout: unknown;
 };
 
+// Existing transactions were tagged under the opposite provider card. Keep
+// their history mapping separate from balance snapshots, which follow the
+// currently configured account keys directly.
+const DISPLAY_RECORD_SOURCE: Record<KtechProviderAccount, KtechProviderAccount> = {
+  nimc_aggregator_api: 'ktech_verifications',
+  ktech_verifications: 'nimc_aggregator_api'
+};
+
 function requireFinanceOrSuper(req: Request) {
   const admin = req.session?.adminUser;
   return admin && admin.role !== 'SUPPORT' ? admin : null;
@@ -42,7 +50,7 @@ async function loadProviders(): Promise<ProviderSummary[]> {
   const snapshots = await prisma.providerAccountSnapshot.findMany();
   const snapshotsByAccount = new Map(snapshots.map((snapshot) => [snapshot.providerAccount, snapshot]));
   return Promise.all(configured.map(async (provider) => {
-    const recordSource = provider.id;
+    const recordSource = DISPLAY_RECORD_SOURCE[provider.id];
     // Count in one parameterized PostgreSQL query. Using JSONB operators here
     // keeps this independent from Prisma's JSON path filter translation, which
     // can vary by Prisma client version even though the stored metadata is the
@@ -76,7 +84,7 @@ async function loadProviders(): Promise<ProviderSummary[]> {
       pending,
       success,
       failed,
-      balance: snapshotsByAccount.get(recordSource)?.balance ?? null,
+      balance: snapshotsByAccount.get(provider.id)?.balance ?? null,
       fundingDetails: snapshotsByAccount.get(provider.id)?.fundingDetails ?? null,
       subscriptionPlan: snapshotsByAccount.get(provider.id)?.subscriptionPlan ?? null,
       subscriptionCheckout: snapshotsByAccount.get(provider.id)?.subscriptionCheckout ?? null

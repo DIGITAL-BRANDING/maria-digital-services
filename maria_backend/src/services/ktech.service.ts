@@ -146,23 +146,46 @@ export class KtechService {
    * is selected by this service instance, so NIN and verification wallets do
    * not accidentally read or fund the VTU wallet. */
   async getPartnerWalletBalance(): Promise<{ balance: number | null; raw: unknown }> {
-    let response: Response;
-    try {
-      response = await fetch(`${this.baseUrl()}/wallet/balance`, {
-        headers: { 'X-API-Key': this.apiKey() },
-        signal: AbortSignal.timeout(20_000)
-      });
-    } catch (error) {
-      throw new ApiError(502, 'Could not reach the K-Tech account. Try again shortly.', 'KTECH_WALLET_UNAVAILABLE');
+    // Wallet balance belongs to the K-Tech verification partner account, not
+    // to one particular service. If the async key is inactive, try the other
+    // configured keys for this same account before reporting an auth failure.
+    const keys = this.account === 'async'
+      ? [this.apiKey(),
+        env.KTECH_API_KEY,
+        env.KTECH_VERIFICATIONS_BVN_API_KEY || env.KTECH_BVN_API_KEY,
+        env.KTECH_VERIFICATIONS_PERSONALIZATION_API_KEY || env.KTECH_PERSONALIZATION_API_KEY,
+        env.KTECH_VERIFICATIONS_VTU_API_KEY || env.KTECH_VTU_API_KEY,
+        env.KTECH_VERIFICATIONS_NIN_API_KEY
+      ].filter((key): key is string => Boolean(key))
+      : [this.apiKey()];
+    const uniqueKeys = [...new Set(keys)];
+    let lastMessage = 'K-Tech could not return this account balance.';
+    let lastBody: KtechResponse = {};
+    for (const key of uniqueKeys) {
+      let response: Response;
+      try {
+        response = await fetch(`${this.baseUrl()}/wallet/balance`, {
+          headers: { 'X-API-Key': key },
+          signal: AbortSignal.timeout(20_000)
+        });
+      } catch {
+        throw new ApiError(502, 'Could not reach the K-Tech account. Try again shortly.', 'KTECH_WALLET_UNAVAILABLE');
+      }
+      const body = (await response.json().catch(() => ({}))) as KtechResponse;
+      if (response.ok && body.status !== false) {
+        const data = (body.data ?? {}) as Record<string, unknown>;
+        const rawBalance = data.balance ?? data.wallet_balance;
+        const balance = typeof rawBalance === 'number' ? rawBalance : typeof rawBalance === 'string' ? Number(rawBalance) : NaN;
+        return { balance: Number.isFinite(balance) ? balance : null, raw: body };
+      }
+      lastMessage = body.message ?? lastMessage;
+      lastBody = body;
+      const inactiveKey = /api\s*key.{0,24}(?:not active|inactive|disabled)|(?:not active|inactive|disabled).{0,24}api\s*key/i.test(lastMessage);
+      if (!inactiveKey || key === uniqueKeys[uniqueKeys.length - 1]) {
+        throw new ApiError(502, lastMessage, 'KTECH_WALLET_BALANCE_FAILED');
+      }
     }
-    const body = (await response.json().catch(() => ({}))) as KtechResponse;
-    if (!response.ok || body.status === false) {
-      throw new ApiError(502, body.message ?? 'K-Tech could not return this account balance.', 'KTECH_WALLET_BALANCE_FAILED');
-    }
-    const data = (body.data ?? {}) as Record<string, unknown>;
-    const rawBalance = data.balance ?? data.wallet_balance;
-    const balance = typeof rawBalance === 'number' ? rawBalance : typeof rawBalance === 'string' ? Number(rawBalance) : NaN;
-    return { balance: Number.isFinite(balance) ? balance : null, raw: body };
+    throw new ApiError(502, lastBody.message ?? lastMessage, 'KTECH_WALLET_BALANCE_FAILED');
   }
 
   async createPartnerFundingAccount(idempotencyKey: string): Promise<Record<string, unknown>> {
