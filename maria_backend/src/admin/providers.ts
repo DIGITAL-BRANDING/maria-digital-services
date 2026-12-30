@@ -209,7 +209,7 @@ function renderPage(providers: ProviderSummary[], selectedAccount: 'nimc_aggrega
         <form method="post" action="/admin/providers/${provider.id}/refresh-balance"><button type="submit">Refresh balance</button></form>
         ${provider.id === 'ktech_verifications' ? '<form method="post" action="/admin/providers/ktech_verifications/funding-account"><button type="submit">Get / refresh funding account</button></form>' : ''}
       </section>
-      ${provider.id === 'nimc_aggregator_api' ? '<div class="info">K-Tech uses the subscription plan already assigned to this account. The business owner’s BVN is sent to K-Tech only to request the ZenithPay virtual account and is not saved here. Pay the exact amount shown, then check the payment reference below.</div>' : ''}
+      ${provider.id === 'nimc_aggregator_api' ? '<div class="info">The subscription plan already assigned to this account will be used. The business owner’s BVN is sent only to request the ZenithPay virtual account and is not saved here. Pay the exact amount shown, then check the payment reference below.</div>' : ''}
       ${provider.id === 'nimc_aggregator_api' ? `<section class="subscription-tools">
         <div class="subscription-actions">
           <form method="post" action="/admin/providers/nimc_aggregator_api/subscription-plan"><button type="submit">Refresh assigned subscription plan</button></form>
