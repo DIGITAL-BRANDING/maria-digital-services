@@ -90,6 +90,7 @@ const EnvSchema = z.object({
   // Explicit partner account prefixes make Railway credentials easy to
   // distinguish. Legacy KTECH_* names remain supported during migration.
   NIMC_AGGREGATOR_NIN_API_KEY: z.string().optional(),
+  NIMC_AGGREGATOR_PERSONALIZATION_API_KEY: z.string().optional(),
   NIMC_AGGREGATOR_IPE_API_KEY: z.string().optional(),
   NIMC_AGGREGATOR_VALIDATION_API_KEY: z.string().optional(),
   KTECH_VERIFICATIONS_NIN_API_KEY: z.string().optional(),

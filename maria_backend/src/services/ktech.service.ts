@@ -114,7 +114,7 @@ const KTECH_FAILED_STATUSES = new Set([
   'failed', 'failure', 'rejected', 'declined', 'error', 'cancelled', 'canceled', 'reversed', 'refunded'
 ]);
 
-export type KtechAccount = 'legacy' | 'nin' | 'nin_fallback' | 'bvn' | 'async' | 'ipe' | 'validation' | 'personalization' | 'vtu';
+export type KtechAccount = 'legacy' | 'nin' | 'nin_fallback' | 'nimc_personalization' | 'bvn' | 'async' | 'ipe' | 'validation' | 'personalization' | 'vtu';
 
 export class KtechService {
   constructor(private readonly account: KtechAccount = 'async') {}
@@ -126,6 +126,7 @@ export class KtechService {
   private apiKey() {
     const accountKey = this.account === 'nin' ? (env.NIMC_AGGREGATOR_NIN_API_KEY || env.KTECH_NIN_API_KEY)
       : this.account === 'nin_fallback' ? env.KTECH_VERIFICATIONS_NIN_API_KEY
+      : this.account === 'nimc_personalization' ? env.NIMC_AGGREGATOR_PERSONALIZATION_API_KEY
       : this.account === 'bvn' ? (env.KTECH_VERIFICATIONS_BVN_API_KEY || env.KTECH_BVN_API_KEY)
         : this.account === 'async' ? (env.KTECH_VERIFICATIONS_ASYNC_API_KEY || env.KTECH_ASYNC_API_KEY)
           : this.account === 'ipe' ? (env.NIMC_AGGREGATOR_IPE_API_KEY || env.KTECH_IPE_API_KEY)
@@ -136,6 +137,18 @@ export class KtechService {
     const key = accountKey || (this.account === 'legacy' ? env.KTECH_API_KEY : undefined);
     if (!key) throw new ApiError(500, `K-Tech ${this.account} account is not configured`, 'KTECH_NOT_CONFIGURED');
     return key;
+  }
+
+  private partnerWalletApiKeys() {
+    const keys = this.account === 'async'
+      ? [env.KTECH_VERIFICATIONS_ASYNC_API_KEY || env.KTECH_ASYNC_API_KEY, env.KTECH_API_KEY,
+        env.KTECH_VERIFICATIONS_BVN_API_KEY || env.KTECH_BVN_API_KEY,
+        env.KTECH_VERIFICATIONS_PERSONALIZATION_API_KEY || env.KTECH_PERSONALIZATION_API_KEY,
+        env.KTECH_VERIFICATIONS_VTU_API_KEY || env.KTECH_VTU_API_KEY, env.KTECH_VERIFICATIONS_NIN_API_KEY]
+      : [this.apiKey()];
+    const uniqueKeys = [...new Set(keys.filter((key): key is string => Boolean(key)))];
+    if (uniqueKeys.length === 0) throw new ApiError(500, 'K-Tech verification account is not configured', 'KTECH_NOT_CONFIGURED');
+    return uniqueKeys;
   }
 
   assertConfigured() {
@@ -149,16 +162,7 @@ export class KtechService {
     // Wallet balance belongs to the K-Tech verification partner account, not
     // to one particular service. If the async key is inactive, try the other
     // configured keys for this same account before reporting an auth failure.
-    const keys = this.account === 'async'
-      ? [this.apiKey(),
-        env.KTECH_API_KEY,
-        env.KTECH_VERIFICATIONS_BVN_API_KEY || env.KTECH_BVN_API_KEY,
-        env.KTECH_VERIFICATIONS_PERSONALIZATION_API_KEY || env.KTECH_PERSONALIZATION_API_KEY,
-        env.KTECH_VERIFICATIONS_VTU_API_KEY || env.KTECH_VTU_API_KEY,
-        env.KTECH_VERIFICATIONS_NIN_API_KEY
-      ].filter((key): key is string => Boolean(key))
-      : [this.apiKey()];
-    const uniqueKeys = [...new Set(keys)];
+    const uniqueKeys = this.partnerWalletApiKeys();
     let lastMessage = 'K-Tech could not return this account balance.';
     let lastBody: KtechResponse = {};
     for (const key of uniqueKeys) {
@@ -189,22 +193,29 @@ export class KtechService {
   }
 
   async createPartnerFundingAccount(idempotencyKey: string): Promise<Record<string, unknown>> {
-    let response: Response;
-    try {
-      response = await fetch(`${this.baseUrl()}/wallet/funding-account`, {
-        method: 'POST',
-        headers: { 'X-API-Key': this.apiKey(), 'Content-Type': 'application/json', 'Idempotency-Key': idempotencyKey },
-        body: '{}',
-        signal: AbortSignal.timeout(30_000)
-      });
-    } catch {
-      throw new ApiError(502, 'Could not reach K-Tech to create funding instructions.', 'KTECH_FUNDING_UNAVAILABLE');
+    const keys = this.partnerWalletApiKeys();
+    let message = 'K-Tech could not create funding instructions.';
+    for (const [index, key] of keys.entries()) {
+      let response: Response;
+      try {
+        response = await fetch(`${this.baseUrl()}/wallet/funding-account`, {
+          method: 'POST',
+          headers: { 'X-API-Key': key, 'Content-Type': 'application/json', 'Idempotency-Key': idempotencyKey },
+          body: '{}',
+          signal: AbortSignal.timeout(30_000)
+        });
+      } catch {
+        throw new ApiError(502, 'Could not reach K-Tech to create funding instructions.', 'KTECH_FUNDING_UNAVAILABLE');
+      }
+      const body = (await response.json().catch(() => ({}))) as KtechResponse;
+      if (response.ok && body.status === true) return (body.data ?? {}) as Record<string, unknown>;
+      message = body.message ?? message;
+      const inactiveKey = /api\s*key.{0,24}(?:not active|inactive|disabled)|(?:not active|inactive|disabled).{0,24}api\s*key/i.test(message);
+      if (!inactiveKey || index === keys.length - 1) {
+        throw new ApiError(502, message, 'KTECH_FUNDING_FAILED');
+      }
     }
-    const body = (await response.json().catch(() => ({}))) as KtechResponse;
-    if (!response.ok || body.status !== true) {
-      throw new ApiError(502, body.message ?? 'K-Tech could not create funding instructions.', 'KTECH_FUNDING_FAILED');
-    }
-    return (body.data ?? {}) as Record<string, unknown>;
+    throw new ApiError(502, message, 'KTECH_FUNDING_FAILED');
   }
 
   private async requestNinSubscription(
@@ -543,6 +554,7 @@ export class KtechService {
 export const ktechService = new KtechService('async');
 export const ktechPersonalizationService = new KtechService('personalization');
 export const ktechNinService = new KtechService('nin');
+export const ktechNimcPersonalizationService = new KtechService('nimc_personalization');
 export const ktechNinFallbackService = new KtechService('nin_fallback');
 export const ktechBvnService = new KtechService('bvn');
 export const ktechIpeService = new KtechService('ipe');

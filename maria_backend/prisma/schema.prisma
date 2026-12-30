@@ -488,6 +488,8 @@ model PricingSettings {
   // Retrieval, Delinking) always go through Techhub regardless of this
   // setting - see ktech.service.ts's doc comment for why.
   identityVerificationProvider String @default("techhub")
+  // Account key owner for NIN slips, IPE, personalization and NIN validation.
+  nimcServiceAccount       String   @default("nimc_aggregator_api")
   cableMarkupPercent       Float    @default(0)
   electricityMarkupPercent Float    @default(0)
   updatedAt                DateTime @updatedAt

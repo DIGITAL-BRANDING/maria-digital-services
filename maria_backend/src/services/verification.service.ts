@@ -19,11 +19,12 @@ import {
   type TechhubSlipTier,
   type TechhubSlipResult
 } from './techhub.service.js';
-import { ktechService, ktechPersonalizationService, ktechNinService, ktechNinFallbackService, ktechBvnService, ktechIpeService, ktechValidationService, type KtechNinSlipTier } from './ktech.service.js';
+import { ktechService, ktechPersonalizationService, ktechNinService, ktechNinFallbackService, ktechNimcPersonalizationService, ktechBvnService, ktechIpeService, ktechValidationService, type KtechNinSlipTier } from './ktech.service.js';
 import { hubbuService } from './hubbu.service.js';
 import { flagPendingReconciliation } from './provider-reconciliation.service.js';
 import { decryptCacPII } from './cac.service.js';
 import { ktechAccountForService, type KtechProviderAccount } from './provider-accounts.service.js';
+import { activeNimcServiceAccount } from './pricing-settings.service.js';
 
 type IdentityProvider = 'techhub' | 'ktech' | 'hubbu';
 async function providerForService(service: VerificationServiceKey): Promise<IdentityProvider> {
@@ -722,29 +723,36 @@ async function nimcFirstWithKtechFallback(
 }
 
 export async function purchaseNinByNin(params: { userId: string; nin: string; tier: KtechNinSlipTier; idempotencyKey?: string; background?: boolean }) {
-  // NIMC Aggregator is primary; K-Tech Verifications is used only when NIMC
-  // explicitly rejects the request for insufficient balance.
+  const selectedAccount = await activeNimcServiceAccount();
   const provider: IdentityProvider = 'ktech';
-  ktechNinService.assertConfigured();
+  (selectedAccount === 'nimc_aggregator_api' ? ktechNinService : ktechNinFallbackService).assertConfigured();
   return purchaseSlip({
     userId: params.userId,
     service: NIN_SLIP_SERVICE_BY_TIER[params.tier],
     provider,
     transactionType: TransactionType.NIN_VERIFICATION,
     description: `NIN ${params.tier === 'information' ? 'Information ' : ''}slip (${params.tier}) by NIN`,
-    operational: { mode: 'by_nin', tier: params.tier, provider },
+    operational: { mode: 'by_nin', tier: params.tier, provider, provider_account: selectedAccount },
     pii: { nin: params.nin },
     idempotencyKey: params.idempotencyKey,
     background: params.background,
-    call: (reference) => nimcFirstWithKtechFallback(
-      reference,
-      (key) => params.tier === 'information'
-        ? ktechNinService.ninPersonalInformation({ nin: params.nin }, key)
-        : ktechNinService.ninByNin(params.nin, params.tier, key),
-      (key) => params.tier === 'information'
-        ? ktechNinFallbackService.ninPersonalInformation({ nin: params.nin }, key)
-        : ktechNinFallbackService.ninByNin(params.nin, params.tier, key)
-    )
+    call: (reference) => selectedAccount === 'nimc_aggregator_api'
+      ? nimcFirstWithKtechFallback(
+        reference,
+        (key) => params.tier === 'information'
+          ? ktechNinService.ninPersonalInformation({ nin: params.nin }, key)
+          : ktechNinService.ninByNin(params.nin, params.tier, key),
+        (key) => params.tier === 'information'
+          ? ktechNinFallbackService.ninPersonalInformation({ nin: params.nin }, key)
+          : ktechNinFallbackService.ninByNin(params.nin, params.tier, key)
+      )
+      : (async () => ({
+        ...(params.tier === 'information'
+          ? await ktechNinFallbackService.ninPersonalInformation({ nin: params.nin }, reference)
+          : await ktechNinFallbackService.ninByNin(params.nin, params.tier, reference)),
+        selectedProvider: 'ktech' as const,
+        selectedAccount: 'ktech_verifications' as const
+      }))()
   });
 }
 
@@ -756,27 +764,36 @@ export async function purchaseNinByPhone(params: {
   background?: boolean;
 }) {
   const service = NIN_PHONE_SLIP_SERVICE_BY_TIER[params.tier];
+  const selectedAccount = await activeNimcServiceAccount();
   const provider: IdentityProvider = 'ktech';
-  ktechNinService.assertConfigured();
+  (selectedAccount === 'nimc_aggregator_api' ? ktechNinService : ktechNinFallbackService).assertConfigured();
   return purchaseSlip({
     userId: params.userId,
     service,
     provider,
     transactionType: TransactionType.NIN_VERIFICATION,
     description: `NIN slip (${params.tier}) by Phone`,
-    operational: { mode: 'by_phone', tier: params.tier, provider },
+    operational: { mode: 'by_phone', tier: params.tier, provider, provider_account: selectedAccount },
     pii: { phone: params.phone },
     idempotencyKey: params.idempotencyKey,
     background: params.background,
-    call: (reference) => nimcFirstWithKtechFallback(
-      reference,
-      (key) => params.tier === 'information'
-        ? ktechNinService.ninPersonalInformation({ phone: params.phone }, key)
-        : ktechNinService.ninByPhone(params.phone, params.tier, key),
-      (key) => params.tier === 'information'
-        ? ktechNinFallbackService.ninPersonalInformation({ phone: params.phone }, key)
-        : ktechNinFallbackService.ninByPhone(params.phone, params.tier, key)
-    )
+    call: (reference) => selectedAccount === 'nimc_aggregator_api'
+      ? nimcFirstWithKtechFallback(
+        reference,
+        (key) => params.tier === 'information'
+          ? ktechNinService.ninPersonalInformation({ phone: params.phone }, key)
+          : ktechNinService.ninByPhone(params.phone, params.tier, key),
+        (key) => params.tier === 'information'
+          ? ktechNinFallbackService.ninPersonalInformation({ phone: params.phone }, key)
+          : ktechNinFallbackService.ninByPhone(params.phone, params.tier, key)
+      )
+      : (async () => ({
+        ...(params.tier === 'information'
+          ? await ktechNinFallbackService.ninPersonalInformation({ phone: params.phone }, reference)
+          : await ktechNinFallbackService.ninByPhone(params.phone, params.tier, reference)),
+        selectedProvider: 'ktech' as const,
+        selectedAccount: 'ktech_verifications' as const
+      }))()
   });
 }
 
@@ -881,6 +898,7 @@ async function submitAsyncService(params: {
   pii: Record<string, unknown>;
   idempotencyKey?: string;
   provider: 'techhub' | 'ktech';
+  providerAccount?: KtechProviderAccount;
   call: (reference: string) => ReturnType<typeof techhubService.submitDelinking>;
 }): Promise<AsyncSubmitResult> {
   const price = await getVerificationPrice(params.service);
@@ -892,7 +910,7 @@ async function submitAsyncService(params: {
     description: params.description,
     metadata: {
       service: params.service,
-      ...providerAccountMetadata(params.service, params.provider),
+      ...providerAccountMetadata(params.service, params.provider, params.providerAccount),
       ...params.operational,
       unit_price: price.unitPrice,
       pii: sealPII(params.pii)
@@ -932,7 +950,7 @@ async function submitAsyncService(params: {
         providerRef: manualTicketId,
         metadata: {
           service: params.service,
-          ...providerAccountMetadata(params.service, params.provider),
+          ...providerAccountMetadata(params.service, params.provider, params.providerAccount),
           ...params.operational,
           unit_price: price.unitPrice,
           ticket_id: manualTicketId,
@@ -969,7 +987,7 @@ async function submitAsyncService(params: {
       providerRef: result.ticketId,
       metadata: {
         service: params.service,
-        ...providerAccountMetadata(params.service, params.provider),
+        ...providerAccountMetadata(params.service, params.provider, params.providerAccount),
         ...params.operational,
         unit_price: price.unitPrice,
         ticket_id: result.ticketId,
@@ -996,7 +1014,7 @@ async function submitAsyncService(params: {
 async function checkAsyncServiceStatus(params: {
   userId: string;
   ticketId: string;
-  call: (ticketId: string, provider: 'techhub' | 'ktech') => ReturnType<typeof techhubService.checkDelinking>;
+  call: (ticketId: string, provider: 'techhub' | 'ktech', providerAccount?: KtechProviderAccount) => ReturnType<typeof techhubService.checkDelinking>;
 }): Promise<AsyncStatusResult> {
   // Keep the normal ticket lookup narrow and indexable. Combining this with
   // the legacy metadata fallback in one OR makes Postgres consider a JSON
@@ -1065,6 +1083,8 @@ async function checkAsyncServiceStatus(params: {
   if (isClosed && !awaitingPossibleProviderRefund) return storedResult();
 
   const provider = transaction.provider === 'ktech' || transaction.provider === 'ktech_dispatching' ? 'ktech' : 'techhub';
+  const accountValue = ticketMetadata?.provider_account;
+  const providerAccount = accountValue === 'nimc_aggregator_api' || accountValue === 'ktech_verifications' ? accountValue : undefined;
   // Manual requests at K-Tech receive a MANUAL-* tracking ticket; there is no
   // upstream provider ticket to poll. Their terminal result arrives by webhook.
   if (provider === 'ktech' && ticketId.startsWith('MANUAL-')) {
@@ -1073,7 +1093,7 @@ async function checkAsyncServiceStatus(params: {
 
   let result: Awaited<ReturnType<typeof params.call>>;
   try {
-    result = await params.call(ticketId, provider);
+    result = await params.call(ticketId, provider, providerAccount);
   } catch (error) {
     // The extra re-check of a failed ticket is best-effort: it must never turn
     // a ticket we can already answer from our own DB into an error just because the
@@ -1558,41 +1578,46 @@ export function checkDelinkingStatus(params: { userId: string; ticketId: string 
 
 export function submitNinValidation(params: { userId: string; nin: string; validationType?: string; idempotencyKey?: string }) {
   const service = NIN_VALIDATION_SERVICE_BY_TYPE[params.validationType ?? 'nin_validation'] ?? 'NIN_VALIDATION_GENERAL';
-  return asyncProviderForService(service).then((provider) =>
+  return activeNimcServiceAccount().then((providerAccount) =>
     submitAsyncService({
       userId: params.userId,
       service,
-      provider,
+      provider: 'ktech',
+      providerAccount,
       description: `NIN validation request (${params.validationType ?? 'nin_validation'})`,
-      operational: { validation_type: params.validationType ?? 'nin_validation', provider },
+      operational: { validation_type: params.validationType ?? 'nin_validation', provider: 'ktech', provider_account: providerAccount },
       pii: { nin: params.nin },
       idempotencyKey: params.idempotencyKey,
-      call: (reference) => provider === 'ktech'
+      call: (reference) => providerAccount === 'nimc_aggregator_api'
         ? ktechValidationService.submitNinValidation(params.nin, params.validationType, reference)
-        : techhubService.submitNinValidation(params.nin, params.validationType)
+        : ktechService.submitNinValidation(params.nin, params.validationType, reference)
     })
   );
 }
 export async function checkNinValidationStatus(params: { userId: string; ticketId: string }) {
-  return checkAsyncServiceStatus({ userId: params.userId, ticketId: params.ticketId, call: (id, provider) =>
-    provider === 'ktech' ? ktechValidationService.checkNinValidation(id) : techhubService.checkNinValidation(id) });
+  return checkAsyncServiceStatus({ userId: params.userId, ticketId: params.ticketId, call: (id, provider, account) =>
+    provider === 'ktech'
+      ? (account === 'ktech_verifications' ? ktechService : ktechValidationService).checkNinValidation(id)
+      : techhubService.checkNinValidation(id) });
 }
 
 export function submitPersonalization(params: { userId: string; trackingId: string; idempotencyKey?: string }) {
-  return asyncProviderForService('NIN_PERSONALIZATION').then((provider) =>
+  return activeNimcServiceAccount().then((providerAccount) =>
     submitAsyncService({
-      userId: params.userId, service: 'NIN_PERSONALIZATION', provider,
-      description: 'NIN personalization request', operational: { provider }, pii: { tracking_id: params.trackingId },
+      userId: params.userId, service: 'NIN_PERSONALIZATION', provider: 'ktech', providerAccount,
+      description: 'NIN personalization request', operational: { provider: 'ktech', provider_account: providerAccount }, pii: { tracking_id: params.trackingId },
       idempotencyKey: params.idempotencyKey,
-      call: (reference) => provider === 'ktech'
-        ? ktechPersonalizationService.submitPersonalization(params.trackingId, reference)
-        : techhubService.submitPersonalization(params.trackingId)
+      call: (reference) => providerAccount === 'nimc_aggregator_api'
+        ? ktechNimcPersonalizationService.submitPersonalization(params.trackingId, reference)
+        : ktechPersonalizationService.submitPersonalization(params.trackingId, reference)
     })
   );
 }
 export async function checkPersonalizationStatus(params: { userId: string; ticketId: string }) {
-  return checkAsyncServiceStatus({ userId: params.userId, ticketId: params.ticketId, call: (id, provider) =>
-    provider === 'ktech' ? ktechPersonalizationService.checkPersonalization(id) : techhubService.checkPersonalization(id) });
+  return checkAsyncServiceStatus({ userId: params.userId, ticketId: params.ticketId, call: (id, provider, account) =>
+    provider === 'ktech'
+      ? (account === 'nimc_aggregator_api' ? ktechNimcPersonalizationService : ktechPersonalizationService).checkPersonalization(id)
+      : techhubService.checkPersonalization(id) });
 }
 
 export function submitBvnRetrieval(params: {
@@ -1630,26 +1655,21 @@ export function checkBvnRetrievalStatus(params: { userId: string; ticketId: stri
   });
 }
 
-// IPE Clearance is pinned to K-Tech, unlike the other identity services above
-// which follow the admin's Data/Airtime-style `identityVerificationProvider`
-// toggle. K-Tech's own IPE Clearance page (k-tech.com.ng/ipe) is the reference
-// this flow was built against, and is the one actually being used in
-// production - it is not switched by the general NIN/BVN provider setting.
+// IPE follows the shared account choice on /admin/providers and keeps that
+// account in transaction metadata so polling and manual dispatch use the same key.
 export function submitIpeClearance(params: { userId: string; trackingId: string; idempotencyKey?: string }) {
-  // Hard-pinned to K-Tech. Do NOT route this through asyncProviderForService:
-  // that reads the IPE_CLEARANCE pricing row's `provider` column, which
-  // defaults to 'techhub', so IPE requests were silently going to Techhub.
-  const provider = 'ktech' as const;
-  return submitAsyncService({
-    userId: params.userId, service: 'IPE_CLEARANCE', provider,
-    description: 'IPE clearance request', operational: { provider }, pii: { tracking_id: params.trackingId },
+  return activeNimcServiceAccount().then((providerAccount) => submitAsyncService({
+    userId: params.userId, service: 'IPE_CLEARANCE', provider: 'ktech', providerAccount,
+    description: 'IPE clearance request', operational: { provider: 'ktech', provider_account: providerAccount }, pii: { tracking_id: params.trackingId },
     idempotencyKey: params.idempotencyKey,
-    call: (reference) => ktechIpeService.submitIpeClearance(params.trackingId, reference)
-  });
+    call: (reference) => (providerAccount === 'nimc_aggregator_api' ? ktechIpeService : ktechService).submitIpeClearance(params.trackingId, reference)
+  }));
 }
 export async function checkIpeClearanceStatus(params: { userId: string; ticketId: string }) {
-  return checkAsyncServiceStatus({ userId: params.userId, ticketId: params.ticketId, call: (id, provider) =>
-    provider === 'ktech' ? ktechIpeService.checkIpeClearance(id) : techhubService.checkIpeClearance(id) });
+  return checkAsyncServiceStatus({ userId: params.userId, ticketId: params.ticketId, call: (id, provider, account) =>
+    provider === 'ktech'
+      ? (account === 'ktech_verifications' ? ktechService : ktechIpeService).checkIpeClearance(id)
+      : techhubService.checkIpeClearance(id) });
 }
 
 export const JAMB_SERVICES = {
@@ -2033,6 +2053,9 @@ export async function manuallyDispatchPendingTicketToKtech(transactionId: string
   const validationType = typeof metadata?.validation_type === 'string' ? metadata.validation_type : undefined;
   const nin = typeof pii.nin === 'string' ? pii.nin : undefined;
   const trackingId = typeof pii.tracking_id === 'string' ? pii.tracking_id : undefined;
+  const requestedAccount = metadata?.provider_account;
+  const dispatchAccount: KtechProviderAccount = requestedAccount === 'nimc_aggregator_api' || requestedAccount === 'ktech_verifications'
+    ? requestedAccount : ktechAccountForService(service);
   const dispatchProvider = service === 'NIN_DELINKING' ? 'techhub' : 'ktech';
   const jambFields = Object.fromEntries(
     ['registration_number', 'candidate_full_name', 'exam_year', 'email', 'phone_number', 'organization_name', 'approximate_staff', 'approximate_trainees', 'whatsapp_number']
@@ -2057,14 +2080,21 @@ export async function manuallyDispatchPendingTicketToKtech(transactionId: string
   try {
     if (service !== 'NIN_DELINKING') {
       (service === 'BVN_RETRIEVAL' ? ktechBvnService
-        : service === 'NIN_PERSONALIZATION' ? ktechPersonalizationService
-        : service === 'IPE_CLEARANCE' ? ktechIpeService : ktechService).assertConfigured();
+        : service === 'NIN_PERSONALIZATION' ? (dispatchAccount === 'nimc_aggregator_api' ? ktechNimcPersonalizationService : ktechPersonalizationService)
+        : service === 'IPE_CLEARANCE' ? (dispatchAccount === 'nimc_aggregator_api' ? ktechIpeService : ktechService)
+          : service.startsWith('NIN_VALIDATION_') ? (dispatchAccount === 'nimc_aggregator_api' ? ktechValidationService : ktechService)
+            : ktechService).assertConfigured();
     }
   } catch {
     const keyName = service === 'BVN_RETRIEVAL' ? 'KTECH_VERIFICATIONS_BVN_API_KEY'
-      : service === 'NIN_PERSONALIZATION' ? 'KTECH_VERIFICATIONS_PERSONALIZATION_API_KEY'
-        : service === 'IPE_CLEARANCE' ? 'NIMC_AGGREGATOR_IPE_API_KEY' : 'NIMC_AGGREGATOR_VALIDATION_API_KEY';
-    return { ok: false as const, message: `K-Tech is not configured. Check ${keyName}.` };
+      : service === 'NIN_PERSONALIZATION'
+        ? (dispatchAccount === 'nimc_aggregator_api' ? 'NIMC_AGGREGATOR_PERSONALIZATION_API_KEY' : 'KTECH_VERIFICATIONS_PERSONALIZATION_API_KEY')
+        : service === 'IPE_CLEARANCE'
+          ? (dispatchAccount === 'nimc_aggregator_api' ? 'NIMC_AGGREGATOR_IPE_API_KEY' : 'KTECH_VERIFICATIONS_ASYNC_API_KEY')
+          : service.startsWith('NIN_VALIDATION_')
+            ? (dispatchAccount === 'nimc_aggregator_api' ? 'NIMC_AGGREGATOR_VALIDATION_API_KEY' : 'KTECH_VERIFICATIONS_ASYNC_API_KEY')
+            : 'KTECH_VERIFICATIONS_ASYNC_API_KEY';
+    return { ok: false as const, message: `Provider is not configured. Check ${keyName}.` };
   }
 
   const claimed = await prisma.transaction.updateMany({
@@ -2084,10 +2114,10 @@ export async function manuallyDispatchPendingTicketToKtech(transactionId: string
               first_name: String(pii.first_name), last_name: String(pii.last_name), phone_number: String(pii.phone_number)
             }, transaction.reference)
         : service.startsWith('NIN_VALIDATION_')
-      ? await ktechValidationService.submitNinValidation(nin!, validationType, transaction.reference)
+      ? await (dispatchAccount === 'nimc_aggregator_api' ? ktechValidationService : ktechService).submitNinValidation(nin!, validationType, transaction.reference)
       : service === 'NIN_PERSONALIZATION'
-        ? await ktechPersonalizationService.submitPersonalization(trackingId!, transaction.reference)
-        : await ktechIpeService.submitIpeClearance(trackingId!, transaction.reference);
+        ? await (dispatchAccount === 'nimc_aggregator_api' ? ktechNimcPersonalizationService : ktechPersonalizationService).submitPersonalization(trackingId!, transaction.reference)
+        : await (dispatchAccount === 'nimc_aggregator_api' ? ktechIpeService : ktechService).submitIpeClearance(trackingId!, transaction.reference);
   } catch (error) {
     result = { ok: false, message: error instanceof Error ? error.message : 'K-Tech dispatch failed.', raw: null };
   }
@@ -2128,7 +2158,7 @@ export async function manuallyDispatchPendingTicketToKtech(transactionId: string
       providerRef: result.ticketId,
       metadata: {
         ...metadata,
-        ...providerAccountMetadata(service, 'ktech'),
+        ...providerAccountMetadata(service, 'ktech', dispatchAccount),
         provider: dispatchProvider,
         ticket_id: result.ticketId,
         manual_dispatch_required: false,

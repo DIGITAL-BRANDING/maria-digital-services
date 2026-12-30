@@ -38,6 +38,7 @@ export async function updatePricingSettings(input: {
   dataAirtimeProvider?: 'alrahuz' | 'bilalsadasub' | 'ktech';
   resultPinProvider?: 'alrahuz' | 'bilalsadasub';
   identityVerificationProvider?: 'techhub' | 'ktech';
+  nimcServiceAccount?: 'nimc_aggregator_api' | 'ktech_verifications';
   cableMarkupPercent?: number;
   electricityMarkupPercent?: number;
 }) {
@@ -50,6 +51,7 @@ export async function updatePricingSettings(input: {
       ...(input.dataAirtimeProvider !== undefined ? { dataAirtimeProvider: input.dataAirtimeProvider } : {}),
       ...(input.resultPinProvider !== undefined ? { resultPinProvider: input.resultPinProvider } : {}),
       ...(input.identityVerificationProvider !== undefined ? { identityVerificationProvider: input.identityVerificationProvider } : {}),
+      ...(input.nimcServiceAccount !== undefined ? { nimcServiceAccount: input.nimcServiceAccount } : {}),
       ...(input.cableMarkupPercent !== undefined ? { cableMarkupPercent: input.cableMarkupPercent } : {}),
       ...(input.electricityMarkupPercent !== undefined ? { electricityMarkupPercent: input.electricityMarkupPercent } : {})
     }
@@ -66,4 +68,10 @@ export async function updatePricingSettings(input: {
 export async function activeIdentityVerificationProvider(): Promise<'techhub' | 'ktech'> {
   const settings = await getPricingSettings();
   return settings.identityVerificationProvider === 'ktech' ? 'ktech' : 'techhub';
+}
+
+/** Shared account choice for NIN slips, IPE, personalization and validation. */
+export async function activeNimcServiceAccount(): Promise<'nimc_aggregator_api' | 'ktech_verifications'> {
+  const settings = await getPricingSettings();
+  return settings.nimcServiceAccount === 'ktech_verifications' ? 'ktech_verifications' : 'nimc_aggregator_api';
 }

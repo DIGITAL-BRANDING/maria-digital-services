@@ -5,6 +5,7 @@ import { nanoid } from 'nanoid';
 import { prisma } from '../lib/prisma.js';
 import { KTECH_ACCOUNT_SERVICES, ktechProviderAccountStatus, type KtechProviderAccount } from '../services/provider-accounts.service.js';
 import { ktechNinService, ktechService } from '../services/ktech.service.js';
+import { getPricingSettings, updatePricingSettings } from '../services/pricing-settings.service.js';
 
 declare module 'express-session' {
   interface SessionData { adminUser?: AdminSessionUser; }
@@ -124,7 +125,7 @@ function detailRows(value: unknown) {
   }).join('');
 }
 
-function renderPage(providers: ProviderSummary[], notice?: string, error?: string) {
+function renderPage(providers: ProviderSummary[], selectedAccount: 'nimc_aggregator_api' | 'ktech_verifications', notice?: string, error?: string) {
   const cards = providers.map((provider) => `
     <article class="provider-card">
       <div class="card-heading"><div>${provider.id === 'ktech_verifications' ? '<div class="eyebrow">PARTNER ACCOUNTS</div>' : ''}<h2>${escapeHtml(provider.label)}</h2><p>${escapeHtml(provider.description)}</p></div>
@@ -159,18 +160,34 @@ function renderPage(providers: ProviderSummary[], notice?: string, error?: strin
 
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Providers | MARIA Digital</title><style>
     *{box-sizing:border-box}body{margin:0;background:#f3f6fb;color:#102b58;font:15px Arial,sans-serif}main{max-width:1180px;margin:0 auto;padding:30px 22px 50px}.top{display:flex;justify-content:space-between;align-items:center;gap:20px;margin-bottom:24px}.top h1{font-size:30px;margin:0}.top p{color:#5e7190;margin:7px 0 0}.top a{color:#0b2f73;font-weight:700;text-decoration:none}.provider-card{background:#fff;border:1px solid #d8e3f3;border-radius:16px;padding:24px;margin:18px 0;box-shadow:0 5px 18px #12315c0c}.card-heading{display:flex;justify-content:space-between;align-items:flex-start;gap:20px}.eyebrow{font-size:11px;letter-spacing:.11em;color:#b38306;font-weight:800}.card-heading h2{margin:7px 0;font-size:23px}.card-heading p{margin:0;color:#667891}.health{padding:8px 12px;border-radius:99px;font-size:11px;font-weight:800;white-space:nowrap}.ready{background:#dcfce7;color:#166534}.missing{background:#fff0d8;color:#92400e}.metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin:22px 0}.metric{background:#f5f8fd;border:1px solid #e3ebf6;border-radius:11px;padding:15px}.metric span{display:block;color:#60718b;font-size:12px}.metric b{display:block;color:#0b2f73;font-size:25px;margin-top:6px}.keys{border-top:1px solid #e7edf6;padding:17px 0}.keys>strong{margin-right:12px}.keys>span{color:#667891;font-size:13px}.key-list{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}.key-list code{padding:7px 9px;border-radius:8px;font-size:12px}.key-ok{background:#e9f8ef;color:#166534}.key-missing{background:#fff0d8;color:#92400e}.account-tools{border-top:1px solid #e7edf6;padding-top:16px;display:flex;align-items:center;gap:10px;flex-wrap:wrap}.account-balance{min-width:230px;flex:1}.account-balance span,.account-balance b{display:block}.account-balance span{color:#60718b;font-size:12px}.account-balance b{margin-top:5px;font-size:20px}.account-tools button,.subscription-tools button{border:0;border-radius:8px;padding:10px 14px;background:#0b2f73;color:white;font-weight:700;cursor:pointer}.subscription-tools{border-top:1px solid #e7edf6;margin-top:16px;padding-top:16px}.subscription-actions{display:flex;gap:10px;flex-wrap:wrap}.subscription-tools button.gold{background:#d4af37;color:#172b4d}.status-form{display:flex;align-items:end;gap:10px;flex-wrap:wrap;margin-top:14px}.status-form label{display:flex;flex-direction:column;gap:5px;color:#60718b;font-size:12px}.status-form input{padding:10px;border:1px solid #cad7e8;border-radius:7px;min-width:250px}.funding{margin-top:16px;border:0;border-top:1px solid #e7edf6;padding-top:14px}.funding-row{display:flex;justify-content:space-between;gap:16px;padding:9px 2px;border-bottom:1px solid #edf1f7}.funding-row span{text-transform:capitalize;color:#60718b}.funding-row b{word-break:break-word;text-align:right}.info{margin-top:16px;padding:12px;border-radius:9px;background:#f2f6ff;color:#405981;font-size:13px}.notice,.error{padding:12px 14px;border-radius:9px;margin:14px 0}.notice{background:#e9f8ef;color:#166534}.error{background:#fff0ee;color:#b42318}.empty{color:#718096;font-size:13px}@media(max-width:700px){.top{align-items:flex-start;flex-direction:column}.metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.card-heading{flex-direction:column}.provider-card{padding:18px}}
-    </style></head><body><main><header class="top"><div><h1>Providers</h1><p>Partner accounts, configured environment keys, and request record counts.</p></div><a href="/admin">← Admin dashboard</a></header>${notice ? `<div class="notice">${escapeHtml(notice)}</div>` : ''}${error ? `<div class="error">${escapeHtml(error)}</div>` : ''}${cards}</main></body></html>`;
+    .routing{background:#fff;border:1px solid #d8e3f3;border-radius:14px;padding:20px 22px;margin:18px 0;box-shadow:0 5px 18px #12315c0c}.routing h2{margin:0 0 6px;font-size:19px}.routing p{margin:0 0 14px;color:#60718b}.routing form{display:flex;align-items:center;gap:10px;flex-wrap:wrap}.routing select{min-width:300px;padding:11px;border:1px solid #cad7e8;border-radius:8px;color:#102b58;background:#fff}.routing button{border:0;border-radius:8px;padding:11px 15px;background:#0b2f73;color:#fff;font-weight:700;cursor:pointer}@media(max-width:700px){.routing select{min-width:0;width:100%}}
+    </style></head><body><main><header class="top"><div><h1>Providers</h1><p>Partner accounts, configured environment keys, and request record counts.</p></div><a href="/admin">← Admin dashboard</a></header>${notice ? `<div class="notice">${escapeHtml(notice)}</div>` : ''}${error ? `<div class="error">${escapeHtml(error)}</div>` : ''}<section class="routing"><h2>Identity service API routing</h2><p>This choice routes NIN slip verifications, IPE Clearance, NIN Personalization, and NIN Validation through one account. It takes effect on new requests.</p><form method="post" action="/admin/providers/service-routing"><label for="service-account">Active API</label><select id="service-account" name="account"><option value="nimc_aggregator_api" ${selectedAccount === 'nimc_aggregator_api' ? 'selected' : ''}>NIMC Aggregator API · Subscription</option><option value="ktech_verifications" ${selectedAccount === 'ktech_verifications' ? 'selected' : ''}>K-Tech Verifications · Wallet funding</option></select><button type="submit">Save API selection</button></form></section>${cards}</main></body></html>`;
 }
 
 export function registerProvidersRoutes(router: Router) {
   router.get('/providers', async (req, res) => {
     if (!requireFinanceOrSuper(req)) return res.redirect('/admin/login');
-    const providers = await loadProviders();
+    const [providers, settings] = await Promise.all([loadProviders(), getPricingSettings()]);
     res.type('html').send(renderPage(
       providers,
+      settings.nimcServiceAccount === 'ktech_verifications' ? 'ktech_verifications' : 'nimc_aggregator_api',
       typeof req.query.notice === 'string' ? req.query.notice : undefined,
       typeof req.query.error === 'string' ? req.query.error : undefined
     ));
+  });
+
+  router.post('/providers/service-routing', async (req, res) => {
+    if (!requireFinanceOrSuper(req)) return res.redirect('/admin/login');
+    const account = field(req, 'account');
+    if (account !== 'nimc_aggregator_api' && account !== 'ktech_verifications') {
+      return res.redirect('/admin/providers?error=Select+a+valid+API+account');
+    }
+    try {
+      await updatePricingSettings({ nimcServiceAccount: account });
+      return res.redirect(`/admin/providers?notice=${encodeURIComponent(`Identity services now route through ${account === 'nimc_aggregator_api' ? 'NIMC Aggregator API' : 'K-Tech Verifications'}`)}`);
+    } catch (error) {
+      return res.redirect(`/admin/providers?error=${encodeURIComponent(error instanceof Error ? error.message : 'Could not update API selection')}`);
+    }
   });
 
   router.post('/providers/:account/refresh-balance', async (req, res) => {
