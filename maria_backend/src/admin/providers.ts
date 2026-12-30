@@ -42,6 +42,7 @@ async function loadProviders(): Promise<ProviderSummary[]> {
   const snapshots = await prisma.providerAccountSnapshot.findMany();
   const snapshotsByAccount = new Map(snapshots.map((snapshot) => [snapshot.providerAccount, snapshot]));
   return Promise.all(configured.map(async (provider) => {
+    const recordSource = provider.id;
     // Count in one parameterized PostgreSQL query. Using JSONB operators here
     // keeps this independent from Prisma's JSON path filter translation, which
     // can vary by Prisma client version even though the stored metadata is the
@@ -50,11 +51,11 @@ async function loadProviders(): Promise<ProviderSummary[]> {
       SELECT "status", COUNT(*)::bigint AS "count"
       FROM "Transaction"
       WHERE (
-        "metadata" ->> 'provider_account' = ${provider.id}
+        "metadata" ->> 'provider_account' = ${recordSource}
         OR (
           "provider" IN ('ktech', 'ktech_dispatching')
-          AND ("metadata" ->> 'provider_account' IS NULL OR "metadata" ->> 'provider_account' = ${provider.id})
-          AND "metadata" ->> 'service' IN (${Prisma.join(KTECH_ACCOUNT_SERVICES[provider.id].services)})
+          AND ("metadata" ->> 'provider_account' IS NULL OR "metadata" ->> 'provider_account' = ${recordSource})
+          AND "metadata" ->> 'service' IN (${Prisma.join(KTECH_ACCOUNT_SERVICES[recordSource].services)})
         )
       )
       GROUP BY "status"
@@ -75,7 +76,7 @@ async function loadProviders(): Promise<ProviderSummary[]> {
       pending,
       success,
       failed,
-      balance: snapshotsByAccount.get(provider.id)?.balance ?? null,
+      balance: snapshotsByAccount.get(recordSource)?.balance ?? null,
       fundingDetails: snapshotsByAccount.get(provider.id)?.fundingDetails ?? null,
       subscriptionPlan: snapshotsByAccount.get(provider.id)?.subscriptionPlan ?? null,
       subscriptionCheckout: snapshotsByAccount.get(provider.id)?.subscriptionCheckout ?? null
