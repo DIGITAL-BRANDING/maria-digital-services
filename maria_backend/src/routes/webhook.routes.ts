@@ -247,6 +247,8 @@ export function normalizeKtechTicketStatus(value: unknown): 'pending' | 'success
 
 function ktechWebhookSecrets() {
   const candidates: Array<[string, string | undefined]> = [
+    ['nimc_aggregator_api', env.NIMC_AGGREGATOR_WEBHOOK_SECRET],
+    ['ktech_verifications', env.KTECH_VERIFICATIONS_WEBHOOK_SECRET],
     ['personalization', env.KTECH_PERSONALIZATION_WEBHOOK_SECRET],
     ['nin', env.KTECH_NIN_WEBHOOK_SECRET],
     ['bvn', env.KTECH_BVN_WEBHOOK_SECRET],

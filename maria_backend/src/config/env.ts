@@ -118,6 +118,11 @@ const EnvSchema = z.object({
   KTECH_BVN_WEBHOOK_SECRET: z.string().optional(),
   KTECH_PERSONALIZATION_WEBHOOK_SECRET: z.string().optional(),
   KTECH_VTU_WEBHOOK_SECRET: z.string().optional(),
+  // Account-level secrets for the two independently keyed K-Tech partner
+  // accounts. Both send callbacks to the same receiver; keep service-level
+  // secrets above for existing integrations during migration.
+  NIMC_AGGREGATOR_WEBHOOK_SECRET: z.string().optional(),
+  KTECH_VERIFICATIONS_WEBHOOK_SECRET: z.string().optional(),
   // Shared secret returned once by Major Data Link when this partner registers
   // its callback URL. It is only used to verify MDL's signed outbound events.
   MDL_WEBHOOK_SECRET: z.string().min(16).optional(),

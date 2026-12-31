@@ -7,7 +7,7 @@ The legacy callback paths `/webhooks/mdl`, `/webhooks/major-data-link`, `/mld/we
 
 ## Setup
 1. In each K-Tech partner account that sends async results, set the **callback URL** to the same endpoint above.
-2. Copy that account's **webhook secret** into its matching Railway variable: `KTECH_PERSONALIZATION_WEBHOOK_SECRET`, `KTECH_ASYNC_WEBHOOK_SECRET`, `KTECH_NIN_WEBHOOK_SECRET`, `KTECH_BVN_WEBHOOK_SECRET`, or `KTECH_VTU_WEBHOOK_SECRET`. Keep `KTECH_WEBHOOK_SECRET` for the legacy/shared account.
+2. If the two partner accounts have separate webhook secrets, copy the NIMC Aggregator account's secret to Railway variable `NIMC_AGGREGATOR_WEBHOOK_SECRET` and the K-Tech Verifications account's secret to `KTECH_VERIFICATIONS_WEBHOOK_SECRET`. Both accounts use the same callback URL. The receiver verifies each callback against the matching account secret. Existing service-level variables (`KTECH_PERSONALIZATION_WEBHOOK_SECRET`, `KTECH_ASYNC_WEBHOOK_SECRET`, `KTECH_NIN_WEBHOOK_SECRET`, `KTECH_BVN_WEBHOOK_SECRET`, `KTECH_VTU_WEBHOOK_SECRET`) and the legacy `KTECH_WEBHOOK_SECRET` remain supported.
 3. Redeploy the backend after adding the variables.
 4. Open the GET URL in a browser. `configured_accounts` lists which account secrets are loaded; `ready` must be `true`.
 5. Use **send test webhook** from each K-Tech account dashboard and confirm Railway logs show the matching `verifiedAccount` and a 200 response.
